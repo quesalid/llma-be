@@ -1,0 +1,1 @@
+import{g as s}from"./DMXx5TT0.js";import{a as t}from"./3sHWlvNW.js";async function c(r,a={}){const o=()=>fetch(r,{...a,headers:{...a.headers,...t.token?{Authorization:`Bearer ${t.token}`}:{}}});let e=await o();return e.status===401&&t.isLoggedIn&&(e=await t.renew()?await o():e),e.status===401&&!t.isLoggedIn&&s("/login?expired=1"),e}export{c as a};
