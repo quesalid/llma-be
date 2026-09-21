@@ -1,22 +1,33 @@
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, File, HTTPException, UploadFile
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.types import Scope
 
 from lib.api import login
+from lib.corpus import upload_corpus
+from lib.corpus_storage import CorpusStorage, get_corpus_storage
 from lib.dashboard import get_dashboard
-from lib.db import get_db, init_db
+from lib.db import async_session, get_db, init_db
 from lib.models import Criticality, User
 from lib.pipelines import (
     AgentModelTier,
     ModelClassNotFoundError,
+    PhaseConfigLockedError,
+    PhaseNotFoundError,
+    PipelineNotFoundError,
+    PipelineNotOwnedError,
     TeacherModelOption,
     create_pipeline,
+    delete_pipeline,
     get_pipeline_detail,
+    seed_phase_type_defaults,
+    update_phase_config,
 )
 from lib.security import (
     JWT_MAX_SESSION_HOURS,
@@ -32,6 +43,8 @@ from lib.system_info import get_backend_info
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await init_db()
+    async with async_session() as db:
+        await seed_phase_type_defaults(db)
     yield
 
 
@@ -148,6 +161,7 @@ class CreatePipelineRequest(BaseModel):
     criticality: Criticality
     modelTier: AgentModelTier
     teacherModel: TeacherModelOption
+    teacherApiKey: str
     budget: float
     modelClass: str | None = None
 
@@ -164,6 +178,9 @@ async def api_create_pipeline(
     if not payload.name.strip():
         raise HTTPException(status_code=400, detail="Name is required")
 
+    if not payload.teacherApiKey.strip():
+        raise HTTPException(status_code=400, detail="Teacher API key is required")
+
     try:
         pipeline = await create_pipeline(
             db,
@@ -173,6 +190,7 @@ async def api_create_pipeline(
             criticality=payload.criticality,
             modelTier=payload.modelTier,
             teacherModel=payload.teacherModel,
+            teacherApiKey=payload.teacherApiKey,
             budget=payload.budget,
             modelClass=payload.modelClass,
         )
@@ -207,4 +225,98 @@ async def api_get_pipeline(
     return detail
 
 
-app.mount("/", StaticFiles(directory="static", html=True), name="static")
+@app.delete("/api/pipelines/{pipeline_id}", status_code=204)
+async def api_delete_pipeline(
+    pipeline_id: str,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        await delete_pipeline(db, user, pipeline_id)
+    except PipelineNotFoundError:
+        raise HTTPException(status_code=404, detail="Pipeline not found")
+    except PipelineNotOwnedError:
+        raise HTTPException(status_code=403, detail="Not authorized for this pipeline")
+
+
+@app.post("/api/pipelines/{pipeline_id}/corpus")
+async def api_upload_corpus(
+    pipeline_id: str,
+    files: list[UploadFile] = File(...),
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+    storage: CorpusStorage = Depends(get_corpus_storage),
+):
+    try:
+        documents = await upload_corpus(
+            db,
+            storage,
+            user,
+            pipeline_id,
+            [(f.filename, await f.read()) for f in files],
+        )
+    except PipelineNotFoundError:
+        raise HTTPException(status_code=404, detail="Pipeline not found")
+    except PipelineNotOwnedError:
+        raise HTTPException(status_code=403, detail="Not authorized for this pipeline")
+
+    return {
+        "detail": "Corpus caricato",
+        "documents": [
+            {"id": d.id, "filename": d.filename, "sizeBytes": d.sizeBytes, "uploadedAt": d.uploadedAt}
+            for d in documents
+        ],
+    }
+
+
+class UpdatePhaseConfigRequest(BaseModel):
+    config: dict[str, str | int | float]
+    makeDefault: bool = False
+
+
+@app.post("/api/pipelines/{pipeline_id}/phases/{phase_index}/config")
+async def api_update_phase_config(
+    pipeline_id: str,
+    phase_index: int,
+    payload: UpdatePhaseConfigRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        phase = await update_phase_config(
+            db,
+            user,
+            pipeline_id,
+            phase_index,
+            payload.config,
+            payload.makeDefault,
+        )
+    except PipelineNotFoundError:
+        raise HTTPException(status_code=404, detail="Pipeline not found")
+    except PipelineNotOwnedError:
+        raise HTTPException(status_code=403, detail="Not authorized for this pipeline")
+    except PhaseNotFoundError:
+        raise HTTPException(status_code=404, detail="Phase not found")
+    except PhaseConfigLockedError:
+        raise HTTPException(status_code=409, detail="Configuration is locked")
+
+    return phase
+
+
+class SPAStaticFiles(StaticFiles):
+    # Il build di SvelteKit è una SPA: solo index.html esiste davvero su disco,
+    # ogni altra route (es. /login) è gestita client-side dal router. In dev
+    # Vite la conosce e la serve al volo; qui invece StaticFiles(html=True)
+    # serverebbe index.html solo per "/" e darebbe 404 su tutto il resto —
+    # quindi, se il file richiesto non esiste, ripieghiamo su index.html e
+    # lasciamo che sia il router client-side a interpretare il path.
+    async def get_response(self, path: str, scope: Scope):
+        try:
+            return await super().get_response(path, scope)
+        except StarletteHTTPException as exc:
+            if exc.status_code == 404 and not scope["path"].startswith("/api"):
+                return await super().get_response("index.html", scope)
+            raise
+
+
+app.mount("/", SPAStaticFiles(directory="static", html=True), name="static")
