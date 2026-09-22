@@ -1,3 +1,4 @@
+import asyncio
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 
@@ -10,19 +11,34 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import Scope
 
 from lib.api import login
+from lib.compute import get_phase_compute_estimate
 from lib.corpus import upload_corpus
 from lib.corpus_storage import CorpusStorage, get_corpus_storage
 from lib.dashboard import get_dashboard
 from lib.db import async_session, get_db, init_db
-from lib.models import Criticality, User
+from lib.jobs import (
+    JOB_TICK_INTERVAL_SECONDS,
+    JobInvalidTransitionError,
+    JobNotFoundError,
+    PhaseInvalidTransitionError,
+    advance_jobs_tick,
+    get_current_job,
+    pause_job,
+    resume_job,
+    rerun_phase,
+    start_phase,
+)
+from lib.models import ComputeLocation, Criticality, Pipeline, User
 from lib.pipelines import (
     AgentModelTier,
     ModelClassNotFoundError,
     PhaseConfigLockedError,
     PhaseNotFoundError,
+    PhaseNotReadyError,
     PipelineNotFoundError,
     PipelineNotOwnedError,
     TeacherModelOption,
+    advance_phase,
     create_pipeline,
     delete_pipeline,
     get_pipeline_detail,
@@ -40,12 +56,21 @@ from lib.security import (
 from lib.system_info import get_backend_info
 
 
+async def _job_tick_loop():
+    while True:
+        await asyncio.sleep(JOB_TICK_INTERVAL_SECONDS)
+        async with async_session() as db:
+            await advance_jobs_tick(db)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await init_db()
     async with async_session() as db:
         await seed_phase_type_defaults(db)
+    tick_task = asyncio.create_task(_job_tick_loop())
     yield
+    tick_task.cancel()
 
 
 app = FastAPI(lifespan=lifespan)
@@ -301,6 +326,148 @@ async def api_update_phase_config(
         raise HTTPException(status_code=409, detail="Configuration is locked")
 
     return phase
+
+
+@app.get("/api/pipelines/{pipeline_id}/phases/{phase_index}/compute-estimate")
+async def api_get_compute_estimate(
+    pipeline_id: str,
+    phase_index: int,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        return await get_phase_compute_estimate(db, user, pipeline_id, phase_index)
+    except PipelineNotFoundError:
+        raise HTTPException(status_code=404, detail="Pipeline not found")
+    except PipelineNotOwnedError:
+        raise HTTPException(status_code=403, detail="Not authorized for this pipeline")
+    except PhaseNotFoundError:
+        raise HTTPException(status_code=404, detail="Phase not found")
+
+
+class StartPhaseRequest(BaseModel):
+    location: ComputeLocation | None = None
+
+
+@app.post("/api/pipelines/{pipeline_id}/phases/{phase_index}/start")
+async def api_start_phase(
+    pipeline_id: str,
+    phase_index: int,
+    payload: StartPhaseRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        await start_phase(db, user, pipeline_id, phase_index, payload.location)
+    except PipelineNotFoundError:
+        raise HTTPException(status_code=404, detail="Pipeline not found")
+    except PipelineNotOwnedError:
+        raise HTTPException(status_code=403, detail="Not authorized for this pipeline")
+    except PhaseNotFoundError:
+        raise HTTPException(status_code=404, detail="Phase not found")
+    except PhaseInvalidTransitionError:
+        raise HTTPException(status_code=409, detail="Invalid transition")
+
+    return await get_pipeline_detail(db, pipeline_id)
+
+
+@app.post("/api/pipelines/{pipeline_id}/phases/{phase_index}/rerun")
+async def api_rerun_phase(
+    pipeline_id: str,
+    phase_index: int,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        await rerun_phase(db, user, pipeline_id, phase_index)
+    except PipelineNotFoundError:
+        raise HTTPException(status_code=404, detail="Pipeline not found")
+    except PipelineNotOwnedError:
+        raise HTTPException(status_code=403, detail="Not authorized for this pipeline")
+    except PhaseNotFoundError:
+        raise HTTPException(status_code=404, detail="Phase not found")
+
+    return await get_pipeline_detail(db, pipeline_id)
+
+
+@app.post("/api/pipelines/{pipeline_id}/phases/{phase_index}/advance")
+async def api_advance_phase(
+    pipeline_id: str,
+    phase_index: int,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        await advance_phase(db, user, pipeline_id, phase_index)
+    except PipelineNotFoundError:
+        raise HTTPException(status_code=404, detail="Pipeline not found")
+    except PipelineNotOwnedError:
+        raise HTTPException(status_code=403, detail="Not authorized for this pipeline")
+    except PhaseNotFoundError:
+        raise HTTPException(status_code=404, detail="Phase not found")
+    except PhaseNotReadyError:
+        raise HTTPException(status_code=409, detail="Phase not ready")
+
+    return await get_pipeline_detail(db, pipeline_id)
+
+
+@app.get("/api/pipelines/{pipeline_id}/phases/{phase_index}/job")
+async def api_get_job(
+    pipeline_id: str,
+    phase_index: int,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    pipeline = await db.get(Pipeline, pipeline_id)
+    if pipeline is None:
+        raise HTTPException(status_code=404, detail="Pipeline not found")
+    if pipeline_id not in user.ownedPipelines:
+        raise HTTPException(status_code=403, detail="Not authorized for this pipeline")
+
+    job = await get_current_job(db, pipeline_id, phase_index)
+    return {"job": job}
+
+
+@app.post("/api/pipelines/{pipeline_id}/phases/{phase_index}/job/pause")
+async def api_pause_job(
+    pipeline_id: str,
+    phase_index: int,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        job = await pause_job(db, user, pipeline_id, phase_index)
+    except PipelineNotFoundError:
+        raise HTTPException(status_code=404, detail="Pipeline not found")
+    except PipelineNotOwnedError:
+        raise HTTPException(status_code=403, detail="Not authorized for this pipeline")
+    except JobNotFoundError:
+        raise HTTPException(status_code=404, detail="Job not found")
+    except JobInvalidTransitionError:
+        raise HTTPException(status_code=409, detail="Invalid transition")
+
+    return {"job": job}
+
+
+@app.post("/api/pipelines/{pipeline_id}/phases/{phase_index}/job/resume")
+async def api_resume_job(
+    pipeline_id: str,
+    phase_index: int,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        job = await resume_job(db, user, pipeline_id, phase_index)
+    except PipelineNotFoundError:
+        raise HTTPException(status_code=404, detail="Pipeline not found")
+    except PipelineNotOwnedError:
+        raise HTTPException(status_code=403, detail="Not authorized for this pipeline")
+    except JobNotFoundError:
+        raise HTTPException(status_code=404, detail="Job not found")
+    except JobInvalidTransitionError:
+        raise HTTPException(status_code=409, detail="Invalid transition")
+
+    return {"job": job}
 
 
 class SPAStaticFiles(StaticFiles):
