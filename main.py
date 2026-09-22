@@ -2,7 +2,7 @@ import asyncio
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 
-from fastapi import Depends, FastAPI, File, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, HTTPException, Response, UploadFile
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -11,6 +11,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import Scope
 
 from lib.api import login
+from lib.certificate import DeploymentNotReadyError, build_deployment_certificate
 from lib.compute import get_phase_compute_estimate
 from lib.corpus import upload_corpus
 from lib.corpus_storage import CorpusStorage, get_corpus_storage
@@ -22,13 +23,24 @@ from lib.jobs import (
     JobNotFoundError,
     PhaseInvalidTransitionError,
     advance_jobs_tick,
+    export_deployment,
     get_current_job,
     pause_job,
     resume_job,
     rerun_phase,
     start_phase,
 )
-from lib.models import ComputeLocation, Criticality, Pipeline, User
+from lib.models import ComputeLocation, Criticality, DeploymentFormat, Pipeline, User
+from lib.population import (
+    MemberInvalidTransitionError,
+    MemberNotFoundError,
+    advance_population_tick,
+    delete_member,
+    get_model_class,
+    retry_member,
+    skip_population,
+    start_population,
+)
 from lib.pipelines import (
     AgentModelTier,
     ModelClassNotFoundError,
@@ -61,6 +73,7 @@ async def _job_tick_loop():
         await asyncio.sleep(JOB_TICK_INTERVAL_SECONDS)
         async with async_session() as db:
             await advance_jobs_tick(db)
+            await advance_population_tick(db)
 
 
 @asynccontextmanager
@@ -343,6 +356,148 @@ async def api_get_compute_estimate(
         raise HTTPException(status_code=403, detail="Not authorized for this pipeline")
     except PhaseNotFoundError:
         raise HTTPException(status_code=404, detail="Phase not found")
+
+
+@app.get("/api/pipelines/{pipeline_id}/population/class")
+async def api_get_population_class(
+    pipeline_id: str,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        model_class = await get_model_class(db, pipeline_id)
+    except PipelineNotFoundError:
+        raise HTTPException(status_code=404, detail="Pipeline not found")
+    if pipeline_id not in user.ownedPipelines:
+        raise HTTPException(status_code=403, detail="Not authorized for this pipeline")
+
+    return {"modelClass": model_class}
+
+
+class StartPopulationRequest(BaseModel):
+    size: int
+
+
+@app.post("/api/pipelines/{pipeline_id}/population/start")
+async def api_start_population(
+    pipeline_id: str,
+    payload: StartPopulationRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        await start_population(db, user, pipeline_id, payload.size)
+    except PipelineNotFoundError:
+        raise HTTPException(status_code=404, detail="Pipeline not found")
+    except PipelineNotOwnedError:
+        raise HTTPException(status_code=403, detail="Not authorized for this pipeline")
+    except PhaseNotFoundError:
+        raise HTTPException(status_code=404, detail="Phase not found")
+
+    return await get_pipeline_detail(db, pipeline_id)
+
+
+@app.post("/api/pipelines/{pipeline_id}/population/skip")
+async def api_skip_population(
+    pipeline_id: str,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        await skip_population(db, user, pipeline_id)
+    except PipelineNotFoundError:
+        raise HTTPException(status_code=404, detail="Pipeline not found")
+    except PipelineNotOwnedError:
+        raise HTTPException(status_code=403, detail="Not authorized for this pipeline")
+    except PhaseNotFoundError:
+        raise HTTPException(status_code=404, detail="Phase not found")
+
+    return await get_pipeline_detail(db, pipeline_id)
+
+
+@app.post("/api/pipelines/{pipeline_id}/population/class/members/{member_id}/retry")
+async def api_retry_class_member(
+    pipeline_id: str,
+    member_id: str,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        model_class = await retry_member(db, user, pipeline_id, member_id)
+    except PipelineNotFoundError:
+        raise HTTPException(status_code=404, detail="Pipeline not found")
+    except PipelineNotOwnedError:
+        raise HTTPException(status_code=403, detail="Not authorized for this pipeline")
+    except MemberNotFoundError:
+        raise HTTPException(status_code=404, detail="Member not found")
+    except MemberInvalidTransitionError:
+        raise HTTPException(status_code=409, detail="Invalid transition")
+
+    return {"modelClass": model_class}
+
+
+@app.delete("/api/pipelines/{pipeline_id}/population/class/members/{member_id}")
+async def api_delete_class_member(
+    pipeline_id: str,
+    member_id: str,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        model_class = await delete_member(db, user, pipeline_id, member_id)
+    except PipelineNotFoundError:
+        raise HTTPException(status_code=404, detail="Pipeline not found")
+    except PipelineNotOwnedError:
+        raise HTTPException(status_code=403, detail="Not authorized for this pipeline")
+    except MemberNotFoundError:
+        raise HTTPException(status_code=404, detail="Member not found")
+
+    return {"modelClass": model_class}
+
+
+class DeploymentExportRequest(BaseModel):
+    format: DeploymentFormat
+
+
+@app.post("/api/pipelines/{pipeline_id}/deployment/export")
+async def api_export_deployment(
+    pipeline_id: str,
+    payload: DeploymentExportRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        await export_deployment(db, user, pipeline_id, payload.format)
+    except PipelineNotFoundError:
+        raise HTTPException(status_code=404, detail="Pipeline not found")
+    except PipelineNotOwnedError:
+        raise HTTPException(status_code=403, detail="Not authorized for this pipeline")
+    except PhaseNotFoundError:
+        raise HTTPException(status_code=404, detail="Phase not found")
+
+    return await get_pipeline_detail(db, pipeline_id)
+
+
+@app.get("/api/pipelines/{pipeline_id}/deployment/certificate")
+async def api_get_deployment_certificate(
+    pipeline_id: str,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        pdf_bytes = await build_deployment_certificate(db, user, pipeline_id)
+    except PipelineNotFoundError:
+        raise HTTPException(status_code=404, detail="Pipeline not found")
+    except PipelineNotOwnedError:
+        raise HTTPException(status_code=403, detail="Not authorized for this pipeline")
+    except DeploymentNotReadyError:
+        raise HTTPException(status_code=404, detail="Certificate not available")
+
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="certificato-{pipeline_id}.pdf"'},
+    )
 
 
 class StartPhaseRequest(BaseModel):

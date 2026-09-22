@@ -1,0 +1,279 @@
+import enum
+from datetime import datetime, timezone
+
+from sqlalchemy import JSON, Enum, ForeignKey
+from sqlalchemy.orm import Mapped, mapped_column
+
+from lib.db import Base
+
+class PipelinePhaseStatus(str, enum.Enum):
+    invalidated = "invalidated"
+    in_progress = "in_progress"
+    errored = "errored"
+    todo = "todo"
+    completed = "completed"
+    in_review_queue = "in_review_queue"
+    gate_passed = "gate_passed"
+    to_rerun = "to_rerun"
+    skipped = "skipped"
+    cancelled = "cancelled"
+    paused = "paused"
+
+
+class PipelinePhaseType(str, enum.Enum):
+    distillation = "distillation"
+    fine_tuning = "fine_tuning"
+    rag = "rag"
+    rlhf_dpo = "rlhf_dpo"
+    tool_use = "tool_use"
+    evaluation = "evaluation"
+    guardrails = "guardrails"
+    population = "population"
+    deployment = "deployment"
+
+
+class MergeStatus(str, enum.Enum):
+    pending = "pending"
+    completed = "completed"
+
+
+class ModelClass(Base):
+    __tablename__ = "model_classes"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    recommendedSize: Mapped[int]
+    size: Mapped[int]
+    mergeStatus: Mapped[MergeStatus] = mapped_column(Enum(MergeStatus))
+
+
+class ClassMemberStatus(str, enum.Enum):
+    in_progress = "in_progress"
+    completed = "completed"
+    errored = "errored"
+
+
+class ClassMember(Base):
+    __tablename__ = "class_members"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    modelClass: Mapped[str] = mapped_column(ForeignKey("model_classes.id"))
+    index: Mapped[int]  # "Variante 1", "Variante 2", ... — 1-based
+    status: Mapped[ClassMemberStatus] = mapped_column(Enum(ClassMemberStatus))
+    currentPhaseIndex: Mapped[int]  # 1 (fine_tuning) .. 6 (guardrails)
+    attempts: Mapped[int] = mapped_column(default=1)
+    # Costo cloud accumulato per questo membro (EUR). Resta valorizzato anche se
+    # il membro viene eliminato dalla classe — serve per il riepilogo finale.
+    costIncurred: Mapped[float] = mapped_column(default=0.0)
+    # true se l'utente lo ha eliminato dalla classe. Non lo rimuoviamo dalla
+    # tabella: ci serve conservarne il costo storico nel riepilogo di fine fase.
+    discarded: Mapped[bool] = mapped_column(default=False)
+
+
+class Criticality(str, enum.Enum):
+    low = "low"
+    medium = "medium"
+    high = "high"
+
+
+class Pipeline(Base):
+    __tablename__ = "pipelines"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    name: Mapped[str]
+    description: Mapped[str]
+    modelClass: Mapped[str] = mapped_column(ForeignKey("model_classes.id"))
+    currentPhaseIndex: Mapped[int]
+    criticality: Mapped[Criticality] = mapped_column(Enum(Criticality))
+    agentModel: Mapped[str]
+    teacherModel: Mapped[str]
+    budget: Mapped[float]
+    updatedAt: Mapped[datetime] = mapped_column(default=lambda: datetime.now(timezone.utc))
+    # Cifrata con lib.crypto (Fernet) — mai esposta in nessuna risposta API, letta
+    # solo quando la fase Distillazione dovrà davvero chiamare il teacher model.
+    teacherApiKeyEncrypted: Mapped[str | None] = mapped_column(default=None)
+
+
+class PipelineCorpusDocument(Base):
+    __tablename__ = "pipeline_corpus_documents"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    pipeline: Mapped[str] = mapped_column(ForeignKey("pipelines.id"))
+    filename: Mapped[str]
+    sizeBytes: Mapped[int]
+    # Chiave usata da lib.corpus_storage per ritrovare/cancellare il file
+    # (path relativo per il backend locale, key/URL per un backend cloud).
+    storageKey: Mapped[str]
+    uploadedAt: Mapped[datetime] = mapped_column(default=lambda: datetime.now(timezone.utc))
+
+
+class ArtifactType(str, enum.Enum):
+    quantized_model = "quantized_model"
+    package = "package"
+    certificate = "certificate"
+
+
+class PipelineArtifact(Base):
+    __tablename__ = "pipeline_artifacts"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    pipeline: Mapped[str]
+    type: Mapped[ArtifactType] = mapped_column(Enum(ArtifactType))
+    value: Mapped[str]
+
+
+class MetricType(str, enum.Enum):
+    model_compression = "model_compression"
+    accuracy_loss = "accuracy_loss"
+    inference_latency = "inference_latency"
+    win_rate_vs_baseline_sft = "win_rate_vs_baseline_sft"
+    expected_calibration_error = "expected_calibration_error"
+    correct_abstention_rate = "correct_abstention_rate"
+    recall_at_10 = "recall_at_10"
+    win_rate_vs_human_reference = "win_rate_vs_human_reference"
+    test_scenario_coverage = "test_scenario_coverage"
+    variants_used = "variants_used"
+    variants_discarded = "variants_discarded"
+    faithfulness_rag = "faithfulness_rag"
+
+
+class ThresholdStatus(str, enum.Enum):
+    above = "above"
+    at_limit = "at_limit"
+    below = "below"
+
+
+class PhaseMetric(Base):
+    __tablename__ = "phase_metrics"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    type: Mapped[MetricType] = mapped_column(Enum(MetricType))
+    value: Mapped[str]
+    thresholdStatus: Mapped[ThresholdStatus] = mapped_column(Enum(ThresholdStatus))
+
+
+class DeploymentFormat(str, enum.Enum):
+    cloud_endpoint = "cloud_endpoint"
+    docker_container = "docker_container"
+    weights_only = "weights_only"
+
+
+class JobStatus(str, enum.Enum):
+    waiting = "waiting"
+    paused = "paused"
+    ready = "ready"
+    in_progress = "in_progress"
+    completed = "completed"
+    errored = "errored"
+    archived = "archived"
+
+
+class PluginType(str, enum.Enum):
+    distillation = "distillation"
+    rag = "rag"
+    finetune_lora = "finetune_lora"
+    dpo = "dpo"
+    tool_use = "tool_use"
+    evaluation = "evaluation"
+    guardrails = "guardrails"
+    population = "population"
+    deployment = "deployment"
+
+
+class ComputeLocation(str, enum.Enum):
+    local = "local"
+    cloud = "cloud"
+
+
+class Job(Base):
+    __tablename__ = "jobs"
+
+    # I job non vengono mai cancellati (storia consultabile): quando una fase
+    # riparte, il job corrente passa ad 'archived' e ne viene creato uno nuovo.
+    # "Corrente" = l'ultimo non-archived per (pipeline, phaseIndex), individuato
+    # tramite createdAt.
+    id: Mapped[str] = mapped_column(primary_key=True)
+    name: Mapped[str]
+    status: Mapped[JobStatus] = mapped_column(Enum(JobStatus))
+    pluginType: Mapped[PluginType] = mapped_column(Enum(PluginType))
+    progressPercent: Mapped[int | None] = mapped_column(default=None)
+    pipeline: Mapped[str] = mapped_column(ForeignKey("pipelines.id"))
+    phaseIndex: Mapped[int]
+    location: Mapped[ComputeLocation | None] = mapped_column(Enum(ComputeLocation), default=None)
+    startedAt: Mapped[datetime | None] = mapped_column(default=None)
+    createdAt: Mapped[datetime] = mapped_column(default=lambda: datetime.now(timezone.utc))
+
+
+class PipelinePhase(Base):
+    __tablename__ = "pipeline_phases"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    pipeline: Mapped[str] = mapped_column(ForeignKey("pipelines.id"))
+    index: Mapped[int]
+    phaseType: Mapped[PipelinePhaseType] = mapped_column(Enum(PipelinePhaseType))
+    status: Mapped[PipelinePhaseStatus] = mapped_column(Enum(PipelinePhaseStatus))
+    description: Mapped[str | None] = mapped_column(default=None)
+    estimatedMinutes: Mapped[int | None] = mapped_column(default=None)
+    cloudCostIncurred: Mapped[float | None] = mapped_column(default=None)
+    phaseConfig: Mapped[dict[str, str | int | float]] = mapped_column(JSON, default=dict)
+    configLocked: Mapped[bool] = mapped_column(default=False)
+    deploymentFormat: Mapped[DeploymentFormat | None] = mapped_column(Enum(DeploymentFormat), default=None)
+    # Lista di {type, value, thresholdStatus} (vedi PhaseMetric nel frontend),
+    # embedded come JSON — non la tabella phase_metrics qui sopra, che non è
+    # collegata a nessuna fase.
+    metrics: Mapped[list[dict] | None] = mapped_column(JSON, default=None)
+    # Presente solo sulla fase Popolazione dopo il merge: {totalCost, variants:
+    # [{index, cost, discarded}]} (vedi PopulationCostSummary nel frontend).
+    populationCostSummary: Mapped[dict | None] = mapped_column(JSON, default=None)
+    # Presente solo sulla fase Deployment una volta completata: lista di
+    # {type, value} (vedi PhaseArtifact nel frontend). Il Deployment non ha
+    # soglie/gate, produce solo artefatti finali.
+    artifacts: Mapped[list[dict] | None] = mapped_column(JSON, default=None)
+    # Valorizzato quando la fase raggiunge 'gate_passed'/'completed' (vedi
+    # SimulatedPlugin.progress e lib.population._finalize_merge). Usato dal
+    # certificato di deployment per mostrare quando ogni fase è stata eseguita.
+    completedAt: Mapped[datetime | None] = mapped_column(default=None)
+
+
+class PhaseTypeDefaultConfig(Base):
+    __tablename__ = "phase_type_default_configs"
+
+    # Config "vive" per tipo di fase: inizializzate allo startup con i default del
+    # documento di riferimento (vedi lib.pipelines.DEFAULT_PHASE_CONFIG) ma possono
+    # essere promosse dall'utente da qualunque pipeline ("rendi default per le
+    # prossime pipeline"), quindi si aggiornano nel tempo. Ogni nuova pipeline
+    # eredita QUESTI valori, non la costante statica.
+    phaseType: Mapped[PipelinePhaseType] = mapped_column(Enum(PipelinePhaseType), primary_key=True)
+    config: Mapped[dict[str, str | int | float]] = mapped_column(JSON, default=dict)
+
+
+
+class ReviewQueueType(str, enum.Enum):
+    dataset_correction = "dataset_correction"
+    preference_dpo = "preference_dpo"
+    tool_validation = "tool_validation"
+    benchmark_validation = "benchmark_validation"
+
+
+class ReviewQueue(Base):
+    __tablename__ = "review_queues"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    user: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    pipeline: Mapped[str] = mapped_column(ForeignKey("pipelines.id"))
+    queueType: Mapped[ReviewQueueType] = mapped_column(Enum(ReviewQueueType))
+    pendingCount: Mapped[int] = mapped_column(default=0)
+    color: Mapped[str]
+
+
+class User(Base):
+    __tablename__ = "users"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    email: Mapped[str] = mapped_column(unique=True, index=True)
+    hashed_password: Mapped[str]
+    name: Mapped[str]
+    isAdmin: Mapped[bool] = mapped_column(default=False)
+    isReviewer: Mapped[bool] = mapped_column(default=False)
+    ownedPipelines: Mapped[list[str]] = mapped_column(JSON, default=list)
+    reviewedPipelines: Mapped[list[str]] = mapped_column(JSON, default=list)
+    tokenVersion: Mapped[int] = mapped_column(default=0)
