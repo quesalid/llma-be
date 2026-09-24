@@ -21,9 +21,8 @@ from lib.pipelines import (
     PipelineNotOwnedError,
 )
 from lib.population import reset_model_class
-from lib.plugins import PHASE_TO_PLUGIN, get_plugin, get_plugin_for_phase
-
-JOB_TICK_INTERVAL_SECONDS = 2.5
+from lib.plugins import PHASE_TO_PLUGIN, get_plugin_for_phase
+from lib.tasks import enqueue_job
 
 
 class PhaseInvalidTransitionError(Exception):
@@ -126,6 +125,7 @@ async def start_phase(
     plugin.execute(job, phase)
 
     await db.commit()
+    enqueue_job(job.id, location)
 
 
 async def export_deployment(
@@ -160,6 +160,7 @@ async def export_deployment(
     plugin.execute(job, phase)
 
     await db.commit()
+    enqueue_job(job.id, None)
 
 
 async def _load_pipeline_and_current_job(
@@ -212,42 +213,11 @@ async def resume_job(db: AsyncSession, user: User, pipeline_id: str, phase_index
 
     await db.commit()
     await db.refresh(job)
+    # Il task Celery del job si era fermato per sempre quando è entrato in
+    # 'paused' (run_job_step non ripianifica un job non attivo): va rimesso in
+    # coda esplicitamente, non basta cambiare lo stato in DB.
+    enqueue_job(job.id, job.location)
     return _serialize_job(job)
-
-
-async def advance_jobs_tick(db: AsyncSession) -> None:
-    """Fa avanzare ogni job "corrente" non-archiviato di un passo, delegando
-    al plugin della fase (job.pluginType) il *come*. Questa funzione resta
-    infrastruttura generica e plugin-agnostica: trova i job da far avanzare e
-    chiama plugin.progress(); non conosce la logica di avanzamento in sé (che
-    oggi è quella simulata di SimulatedPlugin, domani sarà quella reale)."""
-    result = await db.execute(select(Job).where(Job.status != JobStatus.archived))
-
-    latest_by_phase: dict[tuple[str, int], Job] = {}
-    for job in result.scalars().all():
-        key = (job.pipeline, job.phaseIndex)
-        current = latest_by_phase.get(key)
-        if current is None or job.createdAt > current.createdAt:
-            latest_by_phase[key] = job
-
-    for job in latest_by_phase.values():
-        if job.status not in (JobStatus.waiting, JobStatus.ready, JobStatus.in_progress):
-            continue  # 'paused', 'completed', 'errored', 'archived' -> nessuna transizione automatica
-
-        phase_result = await db.execute(
-            select(PipelinePhase).where(
-                PipelinePhase.pipeline == job.pipeline,
-                PipelinePhase.index == job.phaseIndex,
-            )
-        )
-        phase = phase_result.scalar_one_or_none()
-        if phase is None:
-            continue
-
-        plugin = get_plugin(job.pluginType)
-        plugin.progress(job, phase)
-
-    await db.commit()
 
 
 async def rerun_phase(db: AsyncSession, user: User, pipeline_id: str, phase_index: int) -> None:

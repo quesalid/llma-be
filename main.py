@@ -1,4 +1,3 @@
-import asyncio
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 
@@ -18,11 +17,9 @@ from lib.corpus_storage import CorpusStorage, get_corpus_storage
 from lib.dashboard import get_dashboard
 from lib.db import async_session, get_db, init_db
 from lib.jobs import (
-    JOB_TICK_INTERVAL_SECONDS,
     JobInvalidTransitionError,
     JobNotFoundError,
     PhaseInvalidTransitionError,
-    advance_jobs_tick,
     export_deployment,
     get_current_job,
     pause_job,
@@ -34,7 +31,6 @@ from lib.models import ComputeLocation, Criticality, DeploymentFormat, Pipeline,
 from lib.population import (
     MemberInvalidTransitionError,
     MemberNotFoundError,
-    advance_population_tick,
     delete_member,
     get_model_class,
     retry_member,
@@ -66,14 +62,7 @@ from lib.security import (
     verify_password,
 )
 from lib.system_info import get_backend_info
-
-
-async def _job_tick_loop():
-    while True:
-        await asyncio.sleep(JOB_TICK_INTERVAL_SECONDS)
-        async with async_session() as db:
-            await advance_jobs_tick(db)
-            await advance_population_tick(db)
+from lib.tasks import reconcile_pending_work
 
 
 @asynccontextmanager
@@ -81,9 +70,11 @@ async def lifespan(app: FastAPI):
     await init_db()
     async with async_session() as db:
         await seed_phase_type_defaults(db)
-    tick_task = asyncio.create_task(_job_tick_loop())
+    # Rimette in coda job/classi rimasti "in volo" da prima di un riavvio: da
+    # qui in poi l'avanzamento vive nei worker Celery, non in un task asyncio
+    # di questo processo (vedi lib.tasks).
+    await reconcile_pending_work()
     yield
-    tick_task.cancel()
 
 
 app = FastAPI(lifespan=lifespan)

@@ -162,6 +162,13 @@ async def start_population(db: AsyncSession, user: User, pipeline_id: str, size:
 
     await db.commit()
 
+    if size > 1:
+        # Import differito: lib.tasks importa da questo modulo (advance_one_class_tick),
+        # un import in cima al file creerebbe un ciclo.
+        from lib.tasks import enqueue_population_tick
+
+        enqueue_population_tick(model_class.id)
+
 
 async def reset_model_class(db: AsyncSession, pipeline: Pipeline) -> None:
     """Riporta la classe di modelli della pipeline allo stato "non ancora
@@ -274,40 +281,44 @@ def _cost_for_phase_index(phase_index: int) -> float:
     return _PHASE_COST_BY_TYPE.get(phase_type, _DEFAULT_PHASE_COST)
 
 
-async def advance_population_tick(db: AsyncSession) -> None:
-    """Fa avanzare le classi di modelli con un merge in corso, un passo per
-    tick — mirroring di tickClasses() nel mock frontend. Chiamata dal task
-    periodico insieme ad advance_jobs_tick (vedi main._job_tick_loop)."""
-    result = await db.execute(select(ModelClass).where(ModelClass.mergeStatus == MergeStatus.pending))
-    classes = result.scalars().all()
+async def advance_one_class_tick(db: AsyncSession, model_class_id: str) -> bool:
+    """Fa avanzare di un passo la classe di modelli indicata — mirroring di
+    tickClasses() nel mock frontend, ma per una singola classe: chiamata da un
+    task Celery che si ripianifica da solo (vedi lib.tasks.run_population_class_step)
+    finché questa funzione non ritorna False, non più da uno sweep periodico
+    globale su tutte le classi."""
+    model_class = await db.get(ModelClass, model_class_id)
+    if model_class is None or model_class.mergeStatus != MergeStatus.pending:
+        return False
 
-    for model_class in classes:
-        pipeline_result = await db.execute(select(Pipeline).where(Pipeline.modelClass == model_class.id))
-        pipeline = pipeline_result.scalar_one_or_none()
-        if pipeline is None:
+    pipeline_result = await db.execute(select(Pipeline).where(Pipeline.modelClass == model_class.id))
+    pipeline = pipeline_result.scalar_one_or_none()
+    if pipeline is None:
+        return False
+
+    members_result = await db.execute(select(ClassMember).where(ClassMember.modelClass == model_class.id))
+    members = members_result.scalars().all()
+
+    for member in members:
+        if member.discarded or member.status != ClassMemberStatus.in_progress:
             continue
 
-        members_result = await db.execute(select(ClassMember).where(ClassMember.modelClass == model_class.id))
-        members = members_result.scalars().all()
+        # Si paga la fase appena conclusa prima di passare alla successiva.
+        member.costIncurred += _cost_for_phase_index(member.currentPhaseIndex)
+        member.currentPhaseIndex += 1
 
-        for member in members:
-            if member.discarded or member.status != ClassMemberStatus.in_progress:
-                continue
+        if member.currentPhaseIndex > CLASS_MEMBER_PHASE_RANGE[1]:
+            member.currentPhaseIndex = CLASS_MEMBER_PHASE_RANGE[1]
+            member.status = ClassMemberStatus.completed
+        elif random.random() < 0.12:
+            # Fallimento occasionale simulato: il membro resta bloccato alla
+            # fase corrente finché l'utente non lo riprova o lo elimina.
+            member.status = ClassMemberStatus.errored
 
-            # Si paga la fase appena conclusa prima di passare alla successiva.
-            member.costIncurred += _cost_for_phase_index(member.currentPhaseIndex)
-            member.currentPhaseIndex += 1
-
-            if member.currentPhaseIndex > CLASS_MEMBER_PHASE_RANGE[1]:
-                member.currentPhaseIndex = CLASS_MEMBER_PHASE_RANGE[1]
-                member.status = ClassMemberStatus.completed
-            elif random.random() < 0.12:
-                # Fallimento occasionale simulato: il membro resta bloccato alla
-                # fase corrente finché l'utente non lo riprova o lo elimina.
-                member.status = ClassMemberStatus.errored
-
-        active = [m for m in members if not m.discarded]
-        if active and all(m.status == ClassMemberStatus.completed for m in active):
-            await _finalize_merge(db, pipeline, model_class)
+    active = [m for m in members if not m.discarded]
+    merge_done = bool(active) and all(m.status == ClassMemberStatus.completed for m in active)
+    if merge_done:
+        await _finalize_merge(db, pipeline, model_class)
 
     await db.commit()
+    return not merge_done
