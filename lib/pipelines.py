@@ -9,8 +9,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from lib.corpus_storage import get_corpus_storage
 from lib.crypto import encrypt_secret
+from lib.execution import may_have_live_run
 from lib.models import (
+    AgentModelTier,
     Criticality,
+    Job,
     MergeStatus,
     ModelClass,
     PhaseTypeDefaultConfig,
@@ -21,6 +24,7 @@ from lib.models import (
     PipelinePhaseType,
     User,
 )
+from lib.student_models import resolve_student_model, snapshot_for
 
 
 class ModelClassNotFoundError(Exception):
@@ -58,21 +62,6 @@ SIMPLE_START_PHASE_TYPES = {
     PipelinePhaseType.tool_use,
     PipelinePhaseType.evaluation,
     PipelinePhaseType.guardrails,
-}
-
-
-# Livello scelto dall'utente nel wizard -> modello specifico. La mappatura non
-# viene mai mostrata all'utente (sceglie solo "Veloce/Bilanciato/Massima qualità").
-class AgentModelTier(str, enum.Enum):
-    fast = "fast"
-    balanced = "balanced"
-    max_quality = "max_quality"
-
-
-AGENT_MODEL_BY_TIER: dict[AgentModelTier, str] = {
-    AgentModelTier.fast: "phi-mini-instruct",
-    AgentModelTier.balanced: "llama-70b-instruct",
-    AgentModelTier.max_quality: "llama-405b-instruct",
 }
 
 
@@ -191,7 +180,12 @@ async def create_pipeline(
     teacherApiKey: str,
     budget: float,
     modelClass: str | None,
+    agentModel: str | None = None,
 ) -> Pipeline:
+    # Il modello scelto nel wizard per il tier, oppure il default del tier
+    # (StudentModelNotAvailableError se non è nel catalogo o il tier è vuoto).
+    student_model = await resolve_student_model(db, modelTier, agentModel)
+
     slug = _slugify(name)
     pipeline_id = slug
     if not slug or await db.get(Pipeline, slug) is not None:
@@ -220,7 +214,8 @@ async def create_pipeline(
         modelClass=model_class.id,
         currentPhaseIndex=0,
         criticality=criticality,
-        agentModel=AGENT_MODEL_BY_TIER[modelTier],
+        agentModel=student_model.id,
+        agentModelInfo=snapshot_for(student_model),
         teacherModel=TEACHER_MODEL_DISPLAY_NAME[teacherModel],
         budget=budget,
         teacherApiKeyEncrypted=encrypt_secret(teacherApiKey),
@@ -300,8 +295,16 @@ async def delete_pipeline(db: AsyncSession, user: User, pipeline_id: str) -> Non
     )
     is_only_pipeline_in_class = other_pipelines_result.first() is None
 
+    jobs_result = await db.execute(select(Job).where(Job.pipeline == pipeline_id))
+    jobs_to_stop = [job for job in jobs_result.scalars().all() if may_have_live_run(job)]
+
     await db.execute(delete(PipelineCorpusDocument).where(PipelineCorpusDocument.pipeline == pipeline_id))
     await db.execute(delete(PipelinePhase).where(PipelinePhase.pipeline == pipeline_id))
+    # I job si conservano come storia della pipeline, ma senza la pipeline non
+    # hanno più senso: e siccome l'id deriva dal nome, una pipeline ricreata
+    # con lo stesso nome li erediterebbe (es. un job 'completed' su una fase
+    # ancora 'todo').
+    await db.execute(delete(Job).where(Job.pipeline == pipeline_id))
     await db.delete(pipeline)
 
     if is_only_pipeline_in_class:
@@ -312,6 +315,14 @@ async def delete_pipeline(db: AsyncSession, user: User, pipeline_id: str) -> Non
     user.ownedPipelines = [pid for pid in user.ownedPipelines if pid != pipeline_id]
 
     await db.commit()
+
+    # Dopo il commit, come i file qui sotto: se la cancellazione fallisse, i
+    # run devono continuare. Import differito: lib.tasks importa (tramite
+    # lib.population) da questo modulo.
+    from lib.tasks import enqueue_cancel_run
+
+    for job in jobs_to_stop:
+        enqueue_cancel_run(job)
 
     # I file su storage non fanno parte della transazione db: li ripuliamo solo
     # dopo che la cancellazione dei metadati è andata a buon fine.

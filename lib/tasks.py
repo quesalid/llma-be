@@ -1,12 +1,17 @@
 import asyncio
 import os
+import threading
 
 from celery import Celery
+from celery.signals import worker_ready, worker_shutdown
 from dotenv import load_dotenv
 from sqlalchemy import select
 
+from lib.backends import get_backend
+from lib.capabilities import start_heartbeat, unpublish_capabilities
 from lib.db import async_session
-from lib.models import ComputeLocation, Job, JobStatus, MergeStatus, ModelClass, PipelinePhase
+from lib.execution import ACTIVE_JOB_STATUSES, advance_job, stop_job_run
+from lib.models import ComputeLocation, Job, JobStatus, MergeStatus, ModelClass, Pipeline, PipelinePhase
 from lib.plugins import get_plugin
 from lib.population import advance_one_class_tick
 
@@ -27,8 +32,35 @@ celery_app.conf.update(
     worker_prefetch_multiplier=1,
 )
 
-JOB_TICK_INTERVAL_SECONDS = 2.5
 POPULATION_TICK_INTERVAL_SECONDS = 2.5
+
+_capabilities_heartbeat_stop = threading.Event()
+_capabilities_heartbeat: threading.Thread | None = None
+
+
+@worker_ready.connect
+def _start_capabilities_heartbeat(sender, **kwargs) -> None:
+    global _capabilities_heartbeat
+    # Solo il worker che esegue i job locali pubblica le capacità della
+    # propria macchina (vedi lib.capabilities): un worker dedicato al cloud
+    # su un'altra macchina non deve farle sembrare disponibili.
+    if "local" in sender.app.amqp.queues.consume_from:
+        _capabilities_heartbeat = start_heartbeat(_capabilities_heartbeat_stop)
+
+
+@worker_shutdown.connect
+def _stop_capabilities_heartbeat(**kwargs) -> None:
+    # Solo chi le ha pubblicate le ritira: lo spegnimento di un worker cloud
+    # non deve cancellare le capacità del worker locale.
+    if _capabilities_heartbeat is not None:
+        _capabilities_heartbeat_stop.set()
+        _capabilities_heartbeat.join(timeout=5)
+        # Senza aspettare la scadenza della chiave: FastAPI deve accorgersi
+        # subito che non c'è più un worker locale.
+        try:
+            unpublish_capabilities()
+        except Exception:
+            pass
 
 
 def _queue_for_location(location: ComputeLocation | None) -> str:
@@ -45,25 +77,34 @@ def run_job_step(job_id: str) -> None:
 async def _run_job_step_async(job_id: str) -> None:
     async with async_session() as db:
         job = await db.get(Job, job_id)
-        if job is None or job.status not in (JobStatus.waiting, JobStatus.ready, JobStatus.in_progress):
-            return  # rimosso, terminale, in pausa o archiviato: niente da fare, niente reschedule
+        if job is None:
+            return
+        backend = get_backend(job.location)
+        if job.status not in ACTIVE_JOB_STATUSES:
+            # In pausa o archiviato: si ferma il run sul backend (gira sulla
+            # coda della sua location, quindi sulla macchina giusta) e la
+            # catena di tick finisce qui. Terminale: niente da fare.
+            stop_job_run(job, backend)
+            return
 
         phase_result = await db.execute(
             select(PipelinePhase).where(PipelinePhase.pipeline == job.pipeline, PipelinePhase.index == job.phaseIndex)
         )
         phase = phase_result.scalar_one_or_none()
-        if phase is None:
+        pipeline = await db.get(Pipeline, job.pipeline)
+        if phase is None or pipeline is None:
             return
 
-        plugin = get_plugin(job.pluginType)
-        plugin.progress(job, phase)
+        advance_job(job, phase, pipeline, get_plugin(job.pluginType), backend)
 
-        still_active = job.status in (JobStatus.waiting, JobStatus.ready, JobStatus.in_progress)
+        still_active = job.status in ACTIVE_JOB_STATUSES
         location = job.location
         await db.commit()
 
     if still_active:
-        run_job_step.apply_async(args=[job_id], countdown=JOB_TICK_INTERVAL_SECONDS, queue=_queue_for_location(location))
+        run_job_step.apply_async(
+            args=[job_id], countdown=backend.poll_interval_seconds, queue=_queue_for_location(location)
+        )
 
 
 def enqueue_job(job_id: str, location: ComputeLocation | None) -> None:
@@ -72,6 +113,27 @@ def enqueue_job(job_id: str, location: ComputeLocation | None) -> None:
     è il task stesso a ripianificarsi finché il job non è in uno stato
     terminale o in pausa."""
     run_job_step.apply_async(args=[job_id], countdown=0, queue=_queue_for_location(location))
+
+
+@celery_app.task(name="lib.tasks.cancel_run")
+def cancel_run(job_id: str, external_run_id: str | None, location: str | None) -> None:
+    # Il job non esiste più nel DB (cancellato con la sua pipeline): il
+    # backend riceve una riga ricostruita con i soli dati che gli servono.
+    compute_location = ComputeLocation(location) if location else None
+    job = Job(id=job_id, externalRunId=external_run_id, location=compute_location, status=JobStatus.archived)
+    get_backend(compute_location).cancel(job)
+
+
+def enqueue_cancel_run(job: Job) -> None:
+    """Ferma il run di un job che sta per essere cancellato dal DB. Senza
+    questo, il tick successivo non troverebbe più il job e il run (es. un
+    processo sulla GPU locale) continuerebbe fino alla fine. Va sulla coda
+    della location del job, quindi sul worker della macchina che lo esegue;
+    se quel worker è fermo, il messaggio aspetta in Redis che riparta."""
+    location = job.location.value if job.location else None
+    cancel_run.apply_async(
+        args=[job.id, job.externalRunId, location], queue=_queue_for_location(job.location)
+    )
 
 
 @celery_app.task(name="lib.tasks.run_population_class_step")
@@ -104,7 +166,7 @@ async def reconcile_pending_work() -> None:
     farlo lascerebbe il lavoro bloccato per sempre."""
     async with async_session() as db:
         jobs_result = await db.execute(
-            select(Job).where(Job.status.in_([JobStatus.waiting, JobStatus.ready, JobStatus.in_progress]))
+            select(Job).where(Job.status.in_(ACTIVE_JOB_STATUSES))
         )
         jobs = list(jobs_result.scalars().all())
 

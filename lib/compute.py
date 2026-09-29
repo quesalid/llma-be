@@ -1,9 +1,13 @@
+import asyncio
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from lib.models import Pipeline, PipelinePhase, User
+from lib.model_catalog import student_model_for
+from lib.models import ComputeLocation, Pipeline, PipelinePhase, User
 from lib.pipelines import PhaseNotFoundError, PipelineNotFoundError, PipelineNotOwnedError
 from lib.plugins import get_plugin_for_phase
+from lib.preflight import check_location, feasibility_to_api
 
 
 async def get_phase_compute_estimate(
@@ -29,9 +33,23 @@ async def get_phase_compute_estimate(
     # nel contratto plugin), non una tabella statica per PipelinePhaseType.
     estimate = get_plugin_for_phase(phase.phaseType).estimate(phase)
 
+    # Se la fase può girare dove, lo decide lib.preflight in base al modello
+    # student e alle capacità pubblicate dal worker. Legge Redis in modo
+    # sincrono: fuori dall'event loop.
+    model = student_model_for(pipeline)
+    local, cloud = await asyncio.gather(
+        asyncio.to_thread(check_location, model, phase.phaseType, ComputeLocation.local),
+        asyncio.to_thread(check_location, model, phase.phaseType, ComputeLocation.cloud),
+    )
+
     return {
-        "localAvailable": estimate.local_available,
+        "localAvailable": local.ok,
+        "localUnavailableReason": feasibility_to_api(local),
+        "localStrategy": local.strategy,
+        "localEstimatedVramGb": local.estimated_vram_gb,
         "localEstimatedMinutes": estimate.local_minutes,
+        "cloudAvailable": cloud.ok,
+        "cloudUnavailableReason": feasibility_to_api(cloud),
         "cloudEstimatedMinutes": estimate.cloud_minutes,
         "cloudCostEstimate": estimate.cloud_cost,
     }

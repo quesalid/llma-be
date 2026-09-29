@@ -75,6 +75,33 @@ class Criticality(str, enum.Enum):
     high = "high"
 
 
+# Livello del modello student scelto nel wizard ("Veloce/Bilanciato/Massima
+# qualità"): i modelli concreti di ciascun livello vengono dal catalogo
+# sincronizzato con Hugging Face (StudentModelEntry, lib.student_models).
+class AgentModelTier(str, enum.Enum):
+    fast = "fast"
+    balanced = "balanced"
+    max_quality = "max_quality"
+
+
+class StudentModelEntry(Base):
+    """Un modello student utilizzabile, come trovato all'ultima
+    sincronizzazione con Hugging Face (lib.student_models). La tabella viene
+    riscritta a ogni sincronizzazione: le pipeline non vi fanno riferimento
+    ma conservano una propria copia dei dati (Pipeline.agentModelInfo)."""
+
+    __tablename__ = "student_models"
+
+    id: Mapped[str] = mapped_column(primary_key=True)  # repo HF, es. "microsoft/Phi-3.5-mini-instruct"
+    tier: Mapped[AgentModelTier] = mapped_column(Enum(AgentModelTier))
+    paramsBillion: Mapped[float]
+    license: Mapped[str | None] = mapped_column(default=None)
+    gated: Mapped[bool] = mapped_column(default=False)
+    downloads: Mapped[int] = mapped_column(default=0)
+    lastModified: Mapped[datetime | None] = mapped_column(default=None)
+    syncedAt: Mapped[datetime] = mapped_column(default=lambda: datetime.now(timezone.utc))
+
+
 class Pipeline(Base):
     __tablename__ = "pipelines"
 
@@ -84,7 +111,13 @@ class Pipeline(Base):
     modelClass: Mapped[str] = mapped_column(ForeignKey("model_classes.id"))
     currentPhaseIndex: Mapped[int]
     criticality: Mapped[Criticality] = mapped_column(Enum(Criticality))
+    # Repo HF del modello student (es. "microsoft/Phi-3.5-mini-instruct").
     agentModel: Mapped[str]
+    # Copia dei dati del modello presa alla creazione ({id, hf_repo,
+    # params_billion, tier, license, gated}): la pipeline resta valida anche se
+    # il modello sparisce dal catalogo o ne cambia il tier. None solo per le
+    # pipeline create prima del catalogo e non ancora migrate.
+    agentModelInfo: Mapped[dict | None] = mapped_column(JSON, default=None)
     teacherModel: Mapped[str]
     budget: Mapped[float]
     updatedAt: Mapped[datetime] = mapped_column(default=lambda: datetime.now(timezone.utc))
@@ -184,6 +217,28 @@ class ComputeLocation(str, enum.Enum):
     cloud = "cloud"
 
 
+# Perché un job è finito in 'errored', in forma che il frontend può usare per
+# suggerire cosa fare (es. "esegui in cloud"); il dettaglio leggibile resta in
+# Job.errorMessage.
+class JobErrorCode(str, enum.Enum):
+    # Il job non può partire in questo ambiente: scegliere un'altra location
+    # o un altro modello.
+    no_local_worker = "no_local_worker"
+    no_gpu = "no_gpu"
+    model_not_supported_locally = "model_not_supported_locally"
+    insufficient_vram = "insufficient_vram"
+    no_local_runner = "no_local_runner"
+    backend_not_available = "backend_not_available"
+    unknown_student_model = "unknown_student_model"
+    dependency_missing = "dependency_missing"
+    # Il run è partito ma non è arrivato in fondo.
+    gpu_oom = "gpu_oom"
+    runner_crashed = "runner_crashed"
+    run_failed = "run_failed"
+    # Eccezione non classificata nel worker: è un bug, non un limite dell'ambiente.
+    internal_error = "internal_error"
+
+
 class Job(Base):
     __tablename__ = "jobs"
 
@@ -201,6 +256,12 @@ class Job(Base):
     location: Mapped[ComputeLocation | None] = mapped_column(Enum(ComputeLocation), default=None)
     startedAt: Mapped[datetime | None] = mapped_column(default=None)
     createdAt: Mapped[datetime] = mapped_column(default=lambda: datetime.now(timezone.utc))
+    # Handle del run sul backend di esecuzione (pid locale, id del job presso
+    # il provider cloud, ...), valorizzato da ExecutionBackend.submit().
+    externalRunId: Mapped[str | None] = mapped_column(default=None)
+    # Classificazione e messaggio dell'errore quando il job finisce in 'errored'.
+    errorCode: Mapped[JobErrorCode | None] = mapped_column(Enum(JobErrorCode), default=None)
+    errorMessage: Mapped[str | None] = mapped_column(default=None)
 
 
 class PipelinePhase(Base):
@@ -229,7 +290,7 @@ class PipelinePhase(Base):
     # soglie/gate, produce solo artefatti finali.
     artifacts: Mapped[list[dict] | None] = mapped_column(JSON, default=None)
     # Valorizzato quando la fase raggiunge 'gate_passed'/'completed' (vedi
-    # SimulatedPlugin.progress e lib.population._finalize_merge). Usato dal
+    # PhasePlugin.finalize e lib.population._finalize_merge). Usato dal
     # certificato di deployment per mostrare quando ogni fase è stata eseguita.
     completedAt: Mapped[datetime | None] = mapped_column(default=None)
 

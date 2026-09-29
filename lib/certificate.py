@@ -1,3 +1,8 @@
+"""
+    Library for handling deployment certificates for pipelines.
+    Provides functionality for generating and signing certificates based on the verifiable history of a pipeline.
+"""
+
 import hashlib
 import hmac
 import io

@@ -1,6 +1,10 @@
+"""
+    Initialization and registry for plugins used in different pipeline phases.
+    Maps pipeline phases to their corresponding plugin types and provides access to plugin instances.
+"""
 from lib.models import PipelinePhaseType, PluginType
 from lib.plugins.base import ComputeEstimate, Plugin, ValidationResult
-from lib.plugins.simulated import SimulatedPlugin
+from lib.plugins.phase import PhasePlugin
 
 # Mappa PipelinePhaseType -> PluginType per sapere quale plugin lanciare per
 # ogni fase (vedi PHASE_TO_PLUGIN in $lib/domain/job.ts del frontend).
@@ -16,11 +20,11 @@ PHASE_TO_PLUGIN: dict[PipelinePhaseType, PluginType] = {
     PipelinePhaseType.deployment: PluginType.deployment,
 }
 
-# Un'istanza SimulatedPlugin per fase, con metadati e stime dal documento
+# Un'istanza PhasePlugin per fase, con metadati e stime dal documento
 # plugindef (tabella fasi) — le stime di calcolo coincidono con
 # PHASE_COMPUTE_ESTIMATES/estimateForPhase del mock frontend.
 PLUGIN_REGISTRY: dict[PluginType, Plugin] = {
-    PluginType.distillation: SimulatedPlugin(
+    PluginType.distillation: PhasePlugin(
         plugin_id="distillation",
         display_name="Distillazione",
         description="Self-instruct + SFT dello student.",
@@ -28,7 +32,7 @@ PLUGIN_REGISTRY: dict[PluginType, Plugin] = {
         cloud_minutes=10,
         cloud_cost=3.0,
     ),
-    PluginType.rag: SimulatedPlugin(
+    PluginType.rag: PhasePlugin(
         plugin_id="rag",
         display_name="RAG",
         description="Ingestion, embedding, indicizzazione, retrieval + reranking.",
@@ -36,7 +40,7 @@ PLUGIN_REGISTRY: dict[PluginType, Plugin] = {
         cloud_minutes=10,
         cloud_cost=3.0,
     ),
-    PluginType.finetune_lora: SimulatedPlugin(
+    PluginType.finetune_lora: PhasePlugin(
         plugin_id="finetune_lora",
         display_name="Fine-tuning casi reali",
         description="Fine-tuning parametro-efficiente.",
@@ -44,7 +48,7 @@ PLUGIN_REGISTRY: dict[PluginType, Plugin] = {
         cloud_minutes=8,
         cloud_cost=4.2,
     ),
-    PluginType.dpo: SimulatedPlugin(
+    PluginType.dpo: PhasePlugin(
         plugin_id="dpo",
         display_name="RLHF / DPO",
         description="Ottimizzazione su dataset di preferenza.",
@@ -52,7 +56,7 @@ PLUGIN_REGISTRY: dict[PluginType, Plugin] = {
         cloud_minutes=6,
         cloud_cost=3.5,
     ),
-    PluginType.tool_use: SimulatedPlugin(
+    PluginType.tool_use: PhasePlugin(
         plugin_id="tool_use",
         display_name="Tool use",
         description="Definizione ed esecuzione di tool esterni.",
@@ -60,7 +64,7 @@ PLUGIN_REGISTRY: dict[PluginType, Plugin] = {
         cloud_minutes=10,
         cloud_cost=3.0,
     ),
-    PluginType.evaluation: SimulatedPlugin(
+    PluginType.evaluation: PhasePlugin(
         plugin_id="evaluation",
         display_name="Valutazione",
         description="Harness di valutazione e gate qualità.",
@@ -68,7 +72,7 @@ PLUGIN_REGISTRY: dict[PluginType, Plugin] = {
         cloud_minutes=10,
         cloud_cost=3.0,
     ),
-    PluginType.guardrails: SimulatedPlugin(
+    PluginType.guardrails: PhasePlugin(
         plugin_id="guardrails",
         display_name="Guardrail",
         description="Controlli semantici, confidenza, astensione.",
@@ -76,7 +80,7 @@ PLUGIN_REGISTRY: dict[PluginType, Plugin] = {
         cloud_minutes=10,
         cloud_cost=3.0,
     ),
-    PluginType.population: SimulatedPlugin(
+    PluginType.population: PhasePlugin(
         plugin_id="population",
         display_name="Popolazione/selezione",
         description="Espansione a N pipeline sorelle in parallelo + merge.",
@@ -84,7 +88,7 @@ PLUGIN_REGISTRY: dict[PluginType, Plugin] = {
         cloud_minutes=10,
         cloud_cost=3.0,
     ),
-    PluginType.deployment: SimulatedPlugin(
+    PluginType.deployment: PhasePlugin(
         plugin_id="deployment",
         display_name="Deployment",
         description="Produzione degli artefatti finali di rilascio.",

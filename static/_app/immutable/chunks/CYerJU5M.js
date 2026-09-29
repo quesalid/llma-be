@@ -1,1 +1,0 @@
-import{g as e}from"./B_U9JwWM.js";const r=()=>"Log out",n=()=>"Cerrar sesión",u=()=>"Esci",s=()=>"Abmelden",c=()=>"Se déconnecter",_=()=>"Sair",l=()=>"退出登录",h=((i={},t={})=>{const o=t.locale??e();return o==="es"?n():o==="it"?u():o==="de"?s():o==="fr"?c():o==="pt"?_():o==="zh"?l():r()});export{h};

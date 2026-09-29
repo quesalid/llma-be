@@ -1,3 +1,18 @@
+"""
+    LLM BACKEND - MAIN.PY
+    Fastapi application for the LLM backend
+    This module contains the main FastAPI application for the LLM backend.
+    It sets up the FastAPI app, authentication, and API routes.
+    It also handles database initialization and reconciliation of pending work.
+    It provides the entry point for running the backend service.
+    It provides static file serving for the frontend.
+
+    per lanciare la applicazione su Windows
+
+    1.  docker compose up -d redis o lanciare docker.io e startare llma-be
+    2.  .\.venv\Scripts\Activate.ps1
+        celery -A lib.tasks worker --pool=solo -Q default,local,cloud --loglevel=info
+"""
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 
@@ -28,6 +43,7 @@ from lib.jobs import (
     start_phase,
 )
 from lib.models import ComputeLocation, Criticality, DeploymentFormat, Pipeline, User
+from lib.preflight import PhaseNotRunnableError, feasibility_to_api
 from lib.population import (
     MemberInvalidTransitionError,
     MemberNotFoundError,
@@ -61,6 +77,13 @@ from lib.security import (
     hash_password,
     verify_password,
 )
+from lib.student_models import (
+    StudentModelNotAvailableError,
+    get_catalog,
+    migrate_legacy_agent_models,
+    sync_in_background,
+    sync_student_models,
+)
 from lib.system_info import get_backend_info
 from lib.tasks import reconcile_pending_work
 
@@ -70,6 +93,11 @@ async def lifespan(app: FastAPI):
     await init_db()
     async with async_session() as db:
         await seed_phase_type_defaults(db)
+        await migrate_legacy_agent_models(db)
+    # Catalogo dei modelli student da Hugging Face: sempre riallineato
+    # all'avvio (in background, senza ritardarlo), così un HF_TOKEN o una
+    # lista di organizzazioni cambiati valgono subito.
+    sync_in_background()
     # Rimette in coda job/classi rimasti "in volo" da prima di un riavvio: da
     # qui in poi l'avanzamento vive nei worker Celery, non in un task asyncio
     # di questo processo (vedi lib.tasks).
@@ -81,7 +109,12 @@ app = FastAPI(lifespan=lifespan)
 
 bearer_scheme = HTTPBearer(auto_error=False)
 
-
+"""
+    Authentication helper functions for the FastAPI application.
+    These functions handle user authentication, token verification,
+    and provide dependencies for retrieving the current user and
+    the current user along with their token payload.
+"""
 async def _authenticate(
     credentials: HTTPAuthorizationCredentials | None,
     db: AsyncSession,
@@ -92,7 +125,9 @@ async def _authenticate(
         raise HTTPException(status_code=401, detail="Not authenticated")
     return user, payload
 
-
+"""
+    Dependency for retrieving the current user from the request.
+"""
 async def get_current_user(
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
     db: AsyncSession = Depends(get_db),
@@ -100,7 +135,9 @@ async def get_current_user(
     user, _ = await _authenticate(credentials, db)
     return user
 
-
+"""
+    Dependency for retrieving the current user along with their token payload from the request.
+"""
 async def get_current_user_with_token(
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
     db: AsyncSession = Depends(get_db),
@@ -108,6 +145,10 @@ async def get_current_user_with_token(
     return await _authenticate(credentials, db)
 
 
+"""
+    Root endpoint for the FastAPI application.
+    Returns a simple "Hello World" message.
+"""
 @app.get("/api")
 async def root():
     return {"message": "Hello World"}
@@ -117,7 +158,10 @@ class LoginRequest(BaseModel):
     email: str
     password: str
 
-
+"""
+    Endpoint for user login.
+    Accepts email and password, returns an access token and user information.
+"""
 @app.post("/api/login")
 async def api_login(payload: LoginRequest, db: AsyncSession = Depends(get_db)):
     user = await login(db, payload.email, payload.password)
@@ -137,11 +181,19 @@ async def api_login(payload: LoginRequest, db: AsyncSession = Depends(get_db)):
     }
 
 
+"""
+    Endpoint for retrieving backend information.
+    Requires the current user to be authenticated.
+"""
 @app.get("/api/backend")
 async def api_backend(user: User = Depends(get_current_user)):
     return get_backend_info()
 
 
+"""
+    Endpoint for retrieving the dashboard information.
+    Requires the current user to be authenticated.
+"""
 @app.get("/api/dashboard")
 async def api_dashboard(
     user: User = Depends(get_current_user),
@@ -149,7 +201,10 @@ async def api_dashboard(
 ):
     return await get_dashboard(db, user)
 
-
+"""
+    Endpoint for renewing the access token.
+    Requires the current user to be authenticated and provides the current token payload.
+"""
 @app.post("/api/renew")
 async def api_renew(auth: tuple[User, TokenPayload] = Depends(get_current_user_with_token)):
     user, payload = auth
@@ -158,6 +213,10 @@ async def api_renew(auth: tuple[User, TokenPayload] = Depends(get_current_user_w
     return {"token": create_access_token(user.id, user.tokenVersion, orig_iat=payload.orig_iat)}
 
 
+"""
+    Endpoint for logging out the current user.
+    Requires the current user to be authenticated.
+"""
 @app.post("/api/logout")
 async def api_logout(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     user.tokenVersion += 1
@@ -165,11 +224,18 @@ async def api_logout(user: User = Depends(get_current_user), db: AsyncSession = 
     return {"detail": "Logged out"}
 
 
+"""
+    Request model for changing the user's password.
+    Contains the current password and the new password.
+"""
 class ChangePasswordRequest(BaseModel):
     current_password: str
     new_password: str
 
-
+"""
+    Endpoint for changing the user's password.
+    Requires the current user to be authenticated.
+"""
 @app.post("/api/change-password")
 async def api_change_password(
     payload: ChangePasswordRequest,
@@ -183,7 +249,11 @@ async def api_change_password(
     await db.commit()
     return {"detail": "Password changed"}
 
-
+"""
+    Request model for creating a new pipeline.
+    Contains the pipeline's name, description, criticality, model tier,
+    teacher model, teacher API key, budget, and optional model class.
+"""
 class CreatePipelineRequest(BaseModel):
     name: str
     description: str = ""
@@ -193,8 +263,14 @@ class CreatePipelineRequest(BaseModel):
     teacherApiKey: str
     budget: float
     modelClass: str | None = None
+    # Repo HF del modello student scelto nel wizard (GET /api/student-models);
+    # assente = il default del tier.
+    agentModel: str | None = None
 
-
+"""
+    Endpoint for creating a new pipeline.
+    Requires the current user to be an admin.
+"""
 @app.post("/api/pipelines")
 async def api_create_pipeline(
     payload: CreatePipelineRequest,
@@ -222,9 +298,12 @@ async def api_create_pipeline(
             teacherApiKey=payload.teacherApiKey,
             budget=payload.budget,
             modelClass=payload.modelClass,
+            agentModel=payload.agentModel,
         )
     except ModelClassNotFoundError:
         raise HTTPException(status_code=404, detail="Model class not found")
+    except StudentModelNotAvailableError as exc:
+        raise HTTPException(status_code=422, detail={"code": exc.code, "message": exc.message})
 
     return {
         "id": pipeline.id,
@@ -239,7 +318,36 @@ async def api_create_pipeline(
         "updatedAt": pipeline.updatedAt,
     }
 
+"""
+    Endpoint for retrieving the student models usable in a new pipeline,
+    grouped by tier (fast, balanced, max_quality) with each tier's default.
+    Requires the current user to be authenticated.
+"""
+@app.get("/api/student-models")
+async def api_student_models(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    return await get_catalog(db)
 
+
+"""
+    Endpoint for refreshing the student model catalog from Hugging Face now,
+    instead of waiting for the periodic refresh.
+    Requires the current user to be an admin.
+"""
+@app.post("/api/student-models/sync")
+async def api_sync_student_models(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    if not user.isAdmin:
+        raise HTTPException(status_code=403, detail="Only admins can refresh the student model catalog")
+    await sync_student_models(db)
+    catalog = await get_catalog(db)
+    if catalog["syncError"]:
+        raise HTTPException(status_code=502, detail=f"Hugging Face sync failed: {catalog['syncError']}")
+    return catalog
+
+
+"""
+    Endpoint for retrieving the details of a specific pipeline.
+    Requires the current user to be authenticated and to own the pipeline.
+"""
 @app.get("/api/pipelines/{pipeline_id}")
 async def api_get_pipeline(
     pipeline_id: str,
@@ -253,7 +361,10 @@ async def api_get_pipeline(
         raise HTTPException(status_code=403, detail="Not authorized for this pipeline")
     return detail
 
-
+"""
+    Endpoint for deleting a specific pipeline.
+    Requires the current user to be authenticated and to own the pipeline.
+"""
 @app.delete("/api/pipelines/{pipeline_id}", status_code=204)
 async def api_delete_pipeline(
     pipeline_id: str,
@@ -267,7 +378,10 @@ async def api_delete_pipeline(
     except PipelineNotOwnedError:
         raise HTTPException(status_code=403, detail="Not authorized for this pipeline")
 
-
+"""
+    Endpoint for uploading a corpus to a specific pipeline.
+    Requires the current user to be authenticated and to own the pipeline.
+"""
 @app.post("/api/pipelines/{pipeline_id}/corpus")
 async def api_upload_corpus(
     pipeline_id: str,
@@ -298,11 +412,19 @@ async def api_upload_corpus(
     }
 
 
+"""
+    Request model for updating the configuration of a pipeline phase.
+    Contains the new configuration and a flag indicating whether to make it the default.
+"""
 class UpdatePhaseConfigRequest(BaseModel):
     config: dict[str, str | int | float]
     makeDefault: bool = False
 
 
+"""
+    Endpoint for updating the configuration of a specific pipeline phase.
+    Requires the current user to be authenticated and to own the pipeline.
+"""
 @app.post("/api/pipelines/{pipeline_id}/phases/{phase_index}/config")
 async def api_update_phase_config(
     pipeline_id: str,
@@ -331,7 +453,10 @@ async def api_update_phase_config(
 
     return phase
 
-
+"""
+    Endpoint for retrieving the compute estimate of a specific pipeline phase.
+    Requires the current user to be authenticated and to own the pipeline.
+"""
 @app.get("/api/pipelines/{pipeline_id}/phases/{phase_index}/compute-estimate")
 async def api_get_compute_estimate(
     pipeline_id: str,
@@ -348,7 +473,10 @@ async def api_get_compute_estimate(
     except PhaseNotFoundError:
         raise HTTPException(status_code=404, detail="Phase not found")
 
-
+"""
+    Endpoint for retrieving the model class of the population associated with a specific pipeline.
+    Requires the current user to be authenticated and to own the pipeline.
+"""
 @app.get("/api/pipelines/{pipeline_id}/population/class")
 async def api_get_population_class(
     pipeline_id: str,
@@ -365,10 +493,17 @@ async def api_get_population_class(
     return {"modelClass": model_class}
 
 
+"""
+    Request model for starting the population of a pipeline.
+    Contains the size of the population to be started.
+"""
 class StartPopulationRequest(BaseModel):
     size: int
 
-
+"""
+    Endpoint for starting the population of a specific pipeline.
+    Requires the current user to be authenticated and to own the pipeline.
+"""
 @app.post("/api/pipelines/{pipeline_id}/population/start")
 async def api_start_population(
     pipeline_id: str,
@@ -388,6 +523,10 @@ async def api_start_population(
     return await get_pipeline_detail(db, pipeline_id)
 
 
+"""
+    Endpoint for skipping the population of a specific pipeline.
+    Requires the current user to be authenticated and to own the pipeline.
+"""
 @app.post("/api/pipelines/{pipeline_id}/population/skip")
 async def api_skip_population(
     pipeline_id: str,
@@ -406,6 +545,10 @@ async def api_skip_population(
     return await get_pipeline_detail(db, pipeline_id)
 
 
+"""
+    Endpoint for retrying a specific class member in the population of a pipeline.
+    Requires the current user to be authenticated and to own the pipeline.
+"""
 @app.post("/api/pipelines/{pipeline_id}/population/class/members/{member_id}/retry")
 async def api_retry_class_member(
     pipeline_id: str,
@@ -427,6 +570,10 @@ async def api_retry_class_member(
     return {"modelClass": model_class}
 
 
+"""
+    Endpoint for deleting a specific class member from the population of a pipeline.
+    Requires the current user to be authenticated and to own the pipeline.
+"""
 @app.delete("/api/pipelines/{pipeline_id}/population/class/members/{member_id}")
 async def api_delete_class_member(
     pipeline_id: str,
@@ -446,10 +593,17 @@ async def api_delete_class_member(
     return {"modelClass": model_class}
 
 
+"""
+    Request model for exporting the deployment of a pipeline.
+    Contains the format in which the deployment should be exported.
+"""
 class DeploymentExportRequest(BaseModel):
     format: DeploymentFormat
 
-
+"""
+    Endpoint for exporting the deployment of a specific pipeline.
+    Requires the current user to be authenticated and to own the pipeline.
+"""
 @app.post("/api/pipelines/{pipeline_id}/deployment/export")
 async def api_export_deployment(
     pipeline_id: str,
@@ -465,10 +619,15 @@ async def api_export_deployment(
         raise HTTPException(status_code=403, detail="Not authorized for this pipeline")
     except PhaseNotFoundError:
         raise HTTPException(status_code=404, detail="Phase not found")
+    except PhaseNotRunnableError as exc:
+        raise HTTPException(status_code=422, detail=feasibility_to_api(exc.feasibility))
 
     return await get_pipeline_detail(db, pipeline_id)
 
-
+"""
+    Endpoint for retrieving the deployment certificate of a specific pipeline.
+    Requires the current user to be authenticated and to own the pipeline.
+"""
 @app.get("/api/pipelines/{pipeline_id}/deployment/certificate")
 async def api_get_deployment_certificate(
     pipeline_id: str,
@@ -490,11 +649,17 @@ async def api_get_deployment_certificate(
         headers={"Content-Disposition": f'attachment; filename="certificato-{pipeline_id}.pdf"'},
     )
 
-
+"""
+    Request model for starting a pipeline phase.
+    Contains the location where the phase should be executed.
+"""
 class StartPhaseRequest(BaseModel):
     location: ComputeLocation | None = None
 
-
+"""
+    Endpoint for starting a specific pipeline phase.
+    Requires the current user to be authenticated and to own the pipeline.
+"""
 @app.post("/api/pipelines/{pipeline_id}/phases/{phase_index}/start")
 async def api_start_phase(
     pipeline_id: str,
@@ -513,10 +678,17 @@ async def api_start_phase(
         raise HTTPException(status_code=404, detail="Phase not found")
     except PhaseInvalidTransitionError:
         raise HTTPException(status_code=409, detail="Invalid transition")
+    except PhaseNotRunnableError as exc:
+        # detail = {code, message}: il frontend usa code per suggerire
+        # l'alternativa (es. cloud), message per spiegare il motivo.
+        raise HTTPException(status_code=422, detail=feasibility_to_api(exc.feasibility))
 
     return await get_pipeline_detail(db, pipeline_id)
 
-
+"""
+    Endpoint for rerunning a specific pipeline phase.
+    Requires the current user to be authenticated and to own the pipeline.
+"""
 @app.post("/api/pipelines/{pipeline_id}/phases/{phase_index}/rerun")
 async def api_rerun_phase(
     pipeline_id: str,
@@ -535,7 +707,10 @@ async def api_rerun_phase(
 
     return await get_pipeline_detail(db, pipeline_id)
 
-
+"""
+    Endpoint for advancing a specific pipeline phase.
+    Requires the current user to be authenticated and to own the pipeline.
+"""
 @app.post("/api/pipelines/{pipeline_id}/phases/{phase_index}/advance")
 async def api_advance_phase(
     pipeline_id: str,
@@ -556,7 +731,10 @@ async def api_advance_phase(
 
     return await get_pipeline_detail(db, pipeline_id)
 
-
+"""
+    Endpoint for retrieving the current job of a specific pipeline phase.
+    Requires the current user to be authenticated and to own the pipeline.
+"""
 @app.get("/api/pipelines/{pipeline_id}/phases/{phase_index}/job")
 async def api_get_job(
     pipeline_id: str,
@@ -574,6 +752,10 @@ async def api_get_job(
     return {"job": job}
 
 
+"""
+    Endpoint for pausing the current job of a specific pipeline phase.
+    Requires the current user to be authenticated and to own the pipeline.
+"""
 @app.post("/api/pipelines/{pipeline_id}/phases/{phase_index}/job/pause")
 async def api_pause_job(
     pipeline_id: str,
@@ -595,6 +777,10 @@ async def api_pause_job(
     return {"job": job}
 
 
+"""
+    Endpoint for resuming the current job of a specific pipeline phase.
+    Requires the current user to be authenticated and to own the pipeline.
+"""
 @app.post("/api/pipelines/{pipeline_id}/phases/{phase_index}/job/resume")
 async def api_resume_job(
     pipeline_id: str,
@@ -615,7 +801,10 @@ async def api_resume_job(
 
     return {"job": job}
 
-
+"""
+    SPAStaticFiles is a custom StaticFiles class for serving a Single Page Application (SPA).
+    If a requested file is not found and the path does not start with "/api", it falls back to "index.html".
+"""
 class SPAStaticFiles(StaticFiles):
     # Il build di SvelteKit è una SPA: solo index.html esiste davvero su disco,
     # ogni altra route (es. /login) è gestita client-side dal router. In dev
@@ -631,5 +820,8 @@ class SPAStaticFiles(StaticFiles):
                 return await super().get_response("index.html", scope)
             raise
 
-
+"""
+    Mounts the SPAStaticFiles instance to serve the Single Page Application (SPA) at the root URL.
+    Any requests not matching an existing file or starting with "/api" will be served "index.html".
+"""
 app.mount("/", SPAStaticFiles(directory="static", html=True), name="static")

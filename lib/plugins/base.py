@@ -1,17 +1,25 @@
+"""
+    Base classes and data structures for pipeline phase plugins.
+    Defines the Plugin abstract base class, compute estimates, and validation results.
+"""
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 
-from lib.models import Job, PipelinePhase
+from lib.backends.base import RunOutputs, RunSpec
+from lib.backends.errors import RunRejected
+from lib.model_catalog import student_model_for
+from lib.models import Job, JobErrorCode, Pipeline, PipelinePhase
 
-
+"""
+    ComputeEstimate: Stima delle risorse necessarie per eseguire una fase.
+    ValidationResult: Risultato della validazione di input o configurazione.
+"""
 @dataclass
 class ComputeEstimate:
     local_minutes: int
     cloud_minutes: int
     cloud_cost: float
-    local_available: bool
-
-
+""""""
 @dataclass
 class ValidationResult:
     valid: bool
@@ -25,12 +33,17 @@ class Plugin(ABC):
     ai metodi che ne hanno bisogno il job/la fase vengono sempre passati
     esplicitamente.
 
-    Oggi solo estimate()/execute()/progress() hanno un'implementazione reale
-    (vedi SimulatedPlugin). Gli altri metodi fissano la forma del contratto ma
+    Il plugin decide "cosa" fare in una fase, non "dove": l'esecuzione vera e
+    propria (avvio, avanzamento, interruzione) è dell'ExecutionBackend scelto
+    in base a Job.location (vedi lib.backends e lib.execution). Il plugin
+    prepara la RunSpec per il backend e interpreta i risultati del run.
+
+    Oggi solo estimate()/build_spec()/finalize() hanno un'implementazione reale
+    (vedi PhasePlugin). Gli altri metodi fissano la forma del contratto ma
     restano stub — non hanno ancora l'infrastruttura su cui appoggiarsi
-    (schema di input/config validato, motore di esecuzione reale, storage di
-    metriche/artefatti/log/checkpoint) — e nessun chiamante li invoca finché
-    quella parte non sarà costruita.
+    (schema di input/config validato, storage di log/checkpoint, tassonomia
+    di errori) — e nessun chiamante li invoca finché quella parte non sarà
+    costruita.
     """
 
     plugin_id: str
@@ -48,23 +61,33 @@ class Plugin(ABC):
         """Tempo, risorse e costo stimati per eseguire questa fase; può
         dipendere dal backend (locale/cloud, GPU disponibile, ecc.)."""
 
-    @abstractmethod
-    def execute(self, job: Job, phase: PipelinePhase) -> None:
-        """Avvia il lavoro associato al job (chiamato da lib.jobs.start_phase
-        subito dopo la creazione della riga Job)."""
+    def build_spec(self, job: Job, phase: PipelinePhase, pipeline: Pipeline) -> RunSpec:
+        """Traduce job, fase e pipeline nella RunSpec passata a
+        ExecutionBackend.submit() (chiamato dal worker quando il job parte o
+        riprende da una pausa)."""
+        model = student_model_for(pipeline)
+        if model is None:
+            raise RunRejected(
+                JobErrorCode.unknown_student_model,
+                f"Il modello student {pipeline.agentModel!r} della pipeline non è riconoscibile",
+            )
+        return RunSpec(
+            job_id=job.id,
+            pipeline_id=job.pipeline,
+            phase_type=phase.phaseType,
+            config=dict(phase.phaseConfig),
+            model=model,
+            deployment_format=phase.deploymentFormat,
+        )
 
     @abstractmethod
-    def progress(self, job: Job, phase: PipelinePhase) -> None:
-        """Aggiorna stato/percentuale del job (chiamato dal task periodico in
-        lib.jobs). Un plugin reale interrogherebbe qui l'infrastruttura di
-        esecuzione sottostante invece di far avanzare artificialmente lo
-        stato come fa quello simulato."""
+    def finalize(self, job: Job, phase: PipelinePhase, outputs: RunOutputs) -> None:
+        """Riporta sulla fase i risultati di un run concluso con successo
+        (stato, metriche, artefatti). Lo stato del job lo gestisce il
+        chiamante (lib.execution.advance_job)."""
 
     def validate_input(self, input_data: dict) -> ValidationResult:
         raise NotImplementedError("Richiede uno schema di input validato (input_schema)")
-
-    def cancel(self, job: Job) -> None:
-        raise NotImplementedError("Richiede un motore di esecuzione reale da poter interrompere")
 
     def collect_metrics(self, job: Job, phase: PipelinePhase) -> list[dict]:
         raise NotImplementedError(

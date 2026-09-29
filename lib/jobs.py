@@ -1,8 +1,10 @@
+import asyncio
 from uuid import uuid4
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from lib.model_catalog import student_model_for
 from lib.models import (
     ComputeLocation,
     DeploymentFormat,
@@ -21,7 +23,8 @@ from lib.pipelines import (
     PipelineNotOwnedError,
 )
 from lib.population import reset_model_class
-from lib.plugins import PHASE_TO_PLUGIN, get_plugin_for_phase
+from lib.preflight import ensure_runnable
+from lib.plugins import PHASE_TO_PLUGIN
 from lib.tasks import enqueue_job
 
 
@@ -48,6 +51,8 @@ def _serialize_job(job: Job) -> dict:
         "phaseIndex": job.phaseIndex,
         "location": job.location,
         "startedAt": job.startedAt,
+        "errorCode": job.errorCode,
+        "errorMessage": job.errorMessage,
     }
 
 
@@ -114,15 +119,18 @@ async def start_phase(
         raise PhaseNotFoundError((pipeline_id, phase_index))
     if phase.status != PipelinePhaseStatus.todo:
         raise PhaseInvalidTransitionError((pipeline_id, phase_index))
+    # Prima di toccare qualunque stato: se la fase non può girare dove
+    # l'utente ha scelto, niente job e la fase resta 'todo' (PhaseNotRunnableError).
+    await asyncio.to_thread(ensure_runnable, student_model_for(pipeline), phase.phaseType, location)
 
     phase.status = PipelinePhaseStatus.in_progress
     phase.configLocked = True  # da qui in poi le Impostazioni restano bloccate per sempre
     phase.estimatedMinutes = 30
 
+    # Qui si crea solo il job 'waiting': l'avvio vero sul backend di
+    # esecuzione (submit) avviene nel worker, sulla coda della location,
+    # perché può essere lento e deve girare sulla macchina con la GPU.
     job = await _create_job(db, pipeline_id, phase_index, phase.phaseType, location)
-
-    plugin = get_plugin_for_phase(phase.phaseType)
-    plugin.execute(job, phase)
 
     await db.commit()
     enqueue_job(job.id, location)
@@ -148,6 +156,7 @@ async def export_deployment(
     phase = phase_result.scalar_one_or_none()
     if phase is None:
         raise PhaseNotFoundError((pipeline_id, "deployment"))
+    await asyncio.to_thread(ensure_runnable, student_model_for(pipeline), phase.phaseType, None)
 
     # A differenza di start_phase, il Deployment è già 'in_progress' (avviato da
     # advance_phase o da population.start/skip): qui si sceglie solo il formato
@@ -155,9 +164,6 @@ async def export_deployment(
     phase.deploymentFormat = deployment_format
 
     job = await _create_job(db, pipeline_id, phase.index, phase.phaseType, None)
-
-    plugin = get_plugin_for_phase(phase.phaseType)
-    plugin.execute(job, phase)
 
     await db.commit()
     enqueue_job(job.id, None)
@@ -255,11 +261,16 @@ async def rerun_phase(db: AsyncSession, user: User, pipeline_id: str, phase_inde
     phase.artifacts = None
     phase.completedAt = None
 
-    if phase.phaseType == PipelinePhaseType.population:
+    if any(
+        p.phaseType == PipelinePhaseType.population for index, p in phases_by_index.items() if index >= phase_index
+    ):
         # Riparte dalla schermata di setup, non dalla classe (già conclusa) del
         # tentativo precedente — altrimenti il polling la ritroverebbe ancora
         # con mergeStatus 'completed' e continuerebbe a ricaricare il dettaglio
         # in loop (vedi rerun_phase nel mock frontend: MODEL_CLASSES.delete(id)).
+        # Vale anche quando si rilancia una fase precedente: la Popolazione
+        # viene invalidata e, al successivo advance_phase, deve ripartire dal
+        # setup invece di mostrare la classe del giro precedente.
         await reset_model_class(db, pipeline)
 
     # Tutto ciò che veniva dopo questa fase non è più valido: si ricomincia da qui.
