@@ -8,17 +8,26 @@ from lib.models import JobErrorCode, PipelinePhaseType
 # Modulo (con una funzione run(ctx)) che esegue ciascun tipo di fase in
 # locale. Le fasi senza voce non sono eseguibili sulla GPU locale:
 # LocalGpuBackend.submit fallisce subito invece di lanciare un processo.
-RUNNER_MODULES: dict[PipelinePhaseType, str] = {}
+RUNNER_MODULES: dict[PipelinePhaseType, str] = {
+    PipelinePhaseType.fine_tuning: "lib.runners.sft_finetune",
+}
 
 
 def runner_module_for(phase_type: PipelinePhaseType) -> str | None:
-    # LLMA_LOCAL_RUNNER=dummy esegue ogni fase con il runner finto (attesa a
-    # tempo, nessuna GPU): serve a provare processo, pausa e ripresa di
-    # LocalGpuBackend su una macchina qualunque. Letta a ogni chiamata, non
-    # all'import, così vale anche se il .env viene caricato dopo.
-    if os.environ.get("LLMA_LOCAL_RUNNER") == "dummy":
+    # LLMA_LOCAL_RUNNER (letta a ogni chiamata, non all'import, così vale
+    # anche se il .env viene caricato dopo):
+    # - "dummy": ogni fase con il runner finto (attesa a tempo, nessuna GPU),
+    #   per provare processo, pausa e ripresa di LocalGpuBackend ovunque;
+    # - "dummy_fallback": runner finto solo per le fasi che non hanno ancora
+    #   un runner reale, così una pipeline si può percorrere tutta e provare
+    #   davvero le fasi che invece ce l'hanno.
+    mode = os.environ.get("LLMA_LOCAL_RUNNER")
+    if mode == "dummy":
         return "lib.runners.dummy"
-    return RUNNER_MODULES.get(phase_type)
+    module = RUNNER_MODULES.get(phase_type)
+    if module is None and mode == "dummy_fallback":
+        return "lib.runners.dummy"
+    return module
 
 
 def load_runner(phase_type: PipelinePhaseType) -> Callable:

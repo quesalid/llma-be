@@ -167,6 +167,12 @@ class MetricType(str, enum.Enum):
     variants_used = "variants_used"
     variants_discarded = "variants_discarded"
     faithfulness_rag = "faithfulness_rag"
+    # Metriche provvisorie del fine-tuning reale (lib.runners.sft_finetune),
+    # finché non esiste la valutazione con giudice necessaria a win rate,
+    # calibrazione e astensione corretta: loss sugli esempi tenuti da parte e
+    # miglioramento della perplexity rispetto al modello base.
+    eval_loss = "eval_loss"
+    perplexity_improvement = "perplexity_improvement"
 
 
 class ThresholdStatus(str, enum.Enum):
@@ -231,6 +237,11 @@ class JobErrorCode(str, enum.Enum):
     backend_not_available = "backend_not_available"
     unknown_student_model = "unknown_student_model"
     dependency_missing = "dependency_missing"
+    # Il corpus non contiene abbastanza esempi (JSONL) per addestrare.
+    missing_training_data = "missing_training_data"
+    # Il modello student non si è potuto scaricare da Hugging Face (rete,
+    # licenza non accettata, token senza accesso).
+    model_download_failed = "model_download_failed"
     # Il run è partito ma non è arrivato in fondo.
     gpu_oom = "gpu_oom"
     runner_crashed = "runner_crashed"

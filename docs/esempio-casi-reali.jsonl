@@ -1,0 +1,40 @@
+{"messages": [{"role": "user", "content": "Qual è l'interno telefonico del reparto acquisti?"}, {"role": "assistant", "content": "L'interno del reparto acquisti è 101."}]}
+{"messages": [{"role": "user", "content": "Chi è il responsabile del reparto acquisti?"}, {"role": "assistant", "content": "Il responsabile del reparto acquisti è Laura Bianchi."}]}
+{"messages": [{"role": "user", "content": "Come contatto il reparto acquisti?"}, {"role": "assistant", "content": "Puoi chiamare l'interno 101 oppure scrivere a Laura Bianchi, responsabile del reparto acquisti."}]}
+{"messages": [{"role": "user", "content": "Mi serve il numero interno di acquisti."}, {"role": "assistant", "content": "Il numero interno del reparto acquisti è 101."}]}
+{"messages": [{"role": "user", "content": "A chi devo rivolgermi per una pratica di acquisti?"}, {"role": "assistant", "content": "Per le pratiche di acquisti rivolgiti a Laura Bianchi, interno 101."}]}
+{"messages": [{"role": "user", "content": "Qual è l'interno telefonico del reparto vendite?"}, {"role": "assistant", "content": "L'interno del reparto vendite è 102."}]}
+{"messages": [{"role": "user", "content": "Chi è il responsabile del reparto vendite?"}, {"role": "assistant", "content": "Il responsabile del reparto vendite è Marco Rossi."}]}
+{"messages": [{"role": "user", "content": "Come contatto il reparto vendite?"}, {"role": "assistant", "content": "Puoi chiamare l'interno 102 oppure scrivere a Marco Rossi, responsabile del reparto vendite."}]}
+{"messages": [{"role": "user", "content": "Mi serve il numero interno di vendite."}, {"role": "assistant", "content": "Il numero interno del reparto vendite è 102."}]}
+{"messages": [{"role": "user", "content": "A chi devo rivolgermi per una pratica di vendite?"}, {"role": "assistant", "content": "Per le pratiche di vendite rivolgiti a Marco Rossi, interno 102."}]}
+{"messages": [{"role": "user", "content": "Qual è l'interno telefonico del reparto logistica?"}, {"role": "assistant", "content": "L'interno del reparto logistica è 103."}]}
+{"messages": [{"role": "user", "content": "Chi è il responsabile del reparto logistica?"}, {"role": "assistant", "content": "Il responsabile del reparto logistica è Giulia Verdi."}]}
+{"messages": [{"role": "user", "content": "Come contatto il reparto logistica?"}, {"role": "assistant", "content": "Puoi chiamare l'interno 103 oppure scrivere a Giulia Verdi, responsabile del reparto logistica."}]}
+{"messages": [{"role": "user", "content": "Mi serve il numero interno di logistica."}, {"role": "assistant", "content": "Il numero interno del reparto logistica è 103."}]}
+{"messages": [{"role": "user", "content": "A chi devo rivolgermi per una pratica di logistica?"}, {"role": "assistant", "content": "Per le pratiche di logistica rivolgiti a Giulia Verdi, interno 103."}]}
+{"messages": [{"role": "user", "content": "Qual è l'interno telefonico del reparto qualità?"}, {"role": "assistant", "content": "L'interno del reparto qualità è 104."}]}
+{"messages": [{"role": "user", "content": "Chi è il responsabile del reparto qualità?"}, {"role": "assistant", "content": "Il responsabile del reparto qualità è Paolo Neri."}]}
+{"messages": [{"role": "user", "content": "Come contatto il reparto qualità?"}, {"role": "assistant", "content": "Puoi chiamare l'interno 104 oppure scrivere a Paolo Neri, responsabile del reparto qualità."}]}
+{"messages": [{"role": "user", "content": "Mi serve il numero interno di qualità."}, {"role": "assistant", "content": "Il numero interno del reparto qualità è 104."}]}
+{"messages": [{"role": "user", "content": "A chi devo rivolgermi per una pratica di qualità?"}, {"role": "assistant", "content": "Per le pratiche di qualità rivolgiti a Paolo Neri, interno 104."}]}
+{"messages": [{"role": "user", "content": "Qual è l'interno telefonico del reparto risorse umane?"}, {"role": "assistant", "content": "L'interno del reparto risorse umane è 105."}]}
+{"messages": [{"role": "user", "content": "Chi è il responsabile del reparto risorse umane?"}, {"role": "assistant", "content": "Il responsabile del reparto risorse umane è Sara Gallo."}]}
+{"messages": [{"role": "user", "content": "Come contatto il reparto risorse umane?"}, {"role": "assistant", "content": "Puoi chiamare l'interno 105 oppure scrivere a Sara Gallo, responsabile del reparto risorse umane."}]}
+{"messages": [{"role": "user", "content": "Mi serve il numero interno di risorse umane."}, {"role": "assistant", "content": "Il numero interno del reparto risorse umane è 105."}]}
+{"messages": [{"role": "user", "content": "A chi devo rivolgermi per una pratica di risorse umane?"}, {"role": "assistant", "content": "Per le pratiche di risorse umane rivolgiti a Sara Gallo, interno 105."}]}
+{"messages": [{"role": "user", "content": "Qual è l'interno telefonico del reparto amministrazione?"}, {"role": "assistant", "content": "L'interno del reparto amministrazione è 106."}]}
+{"messages": [{"role": "user", "content": "Chi è il responsabile del reparto amministrazione?"}, {"role": "assistant", "content": "Il responsabile del reparto amministrazione è Luca Conti."}]}
+{"messages": [{"role": "user", "content": "Come contatto il reparto amministrazione?"}, {"role": "assistant", "content": "Puoi chiamare l'interno 106 oppure scrivere a Luca Conti, responsabile del reparto amministrazione."}]}
+{"messages": [{"role": "user", "content": "Mi serve il numero interno di amministrazione."}, {"role": "assistant", "content": "Il numero interno del reparto amministrazione è 106."}]}
+{"messages": [{"role": "user", "content": "A chi devo rivolgermi per una pratica di amministrazione?"}, {"role": "assistant", "content": "Per le pratiche di amministrazione rivolgiti a Luca Conti, interno 106."}]}
+{"messages": [{"role": "user", "content": "Qual è l'interno telefonico del reparto IT?"}, {"role": "assistant", "content": "L'interno del reparto IT è 107."}]}
+{"messages": [{"role": "user", "content": "Chi è il responsabile del reparto IT?"}, {"role": "assistant", "content": "Il responsabile del reparto IT è Elena Ricci."}]}
+{"messages": [{"role": "user", "content": "Come contatto il reparto IT?"}, {"role": "assistant", "content": "Puoi chiamare l'interno 107 oppure scrivere a Elena Ricci, responsabile del reparto IT."}]}
+{"messages": [{"role": "user", "content": "Mi serve il numero interno di IT."}, {"role": "assistant", "content": "Il numero interno del reparto IT è 107."}]}
+{"messages": [{"role": "user", "content": "A chi devo rivolgermi per una pratica di IT?"}, {"role": "assistant", "content": "Per le pratiche di IT rivolgiti a Elena Ricci, interno 107."}]}
+{"messages": [{"role": "user", "content": "Qual è l'interno telefonico del reparto ufficio legale?"}, {"role": "assistant", "content": "L'interno del reparto ufficio legale è 108."}]}
+{"messages": [{"role": "user", "content": "Chi è il responsabile del reparto ufficio legale?"}, {"role": "assistant", "content": "Il responsabile del reparto ufficio legale è Andrea Marino."}]}
+{"messages": [{"role": "user", "content": "Come contatto il reparto ufficio legale?"}, {"role": "assistant", "content": "Puoi chiamare l'interno 108 oppure scrivere a Andrea Marino, responsabile del reparto ufficio legale."}]}
+{"messages": [{"role": "user", "content": "Mi serve il numero interno di ufficio legale."}, {"role": "assistant", "content": "Il numero interno del reparto ufficio legale è 108."}]}
+{"messages": [{"role": "user", "content": "A chi devo rivolgermi per una pratica di ufficio legale?"}, {"role": "assistant", "content": "Per le pratiche di ufficio legale rivolgiti a Andrea Marino, interno 108."}]}

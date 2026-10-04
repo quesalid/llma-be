@@ -18,6 +18,12 @@ class CorpusStorage(Protocol):
         """Rimuove tutti i file di una pipeline (chiamata quando la pipeline stessa viene cancellata)."""
         ...
 
+    def local_files(self, pipeline_id: str) -> list[Path]:
+        """Percorsi su disco di tutti i file di una pipeline, per i runner
+        che li leggono (sincrono: gira nel processo runner, non in FastAPI).
+        Uno storage remoto qui li scaricherebbe in una cache locale."""
+        ...
+
 
 class LocalCorpusStorage:
     def __init__(self, root: Path | None = None):
@@ -32,6 +38,10 @@ class LocalCorpusStorage:
 
     async def delete_pipeline_corpus(self, pipeline_id: str) -> None:
         shutil.rmtree(self._root / pipeline_id, ignore_errors=True)
+
+    def local_files(self, pipeline_id: str) -> list[Path]:
+        pipeline_dir = self._root / pipeline_id
+        return sorted(path for path in pipeline_dir.iterdir() if path.is_file()) if pipeline_dir.is_dir() else []
 
 
 def get_corpus_storage() -> CorpusStorage:
