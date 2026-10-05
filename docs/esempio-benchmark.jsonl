@@ -1,0 +1,16 @@
+{"messages": [{"role": "user", "content": "Devo telefonare al reparto acquisti: che numero compongo?"}, {"role": "assistant", "content": "Componi l'interno 101."}]}
+{"messages": [{"role": "user", "content": "Chi dirige il reparto acquisti?"}, {"role": "assistant", "content": "Il reparto acquisti è diretto da Laura Bianchi."}]}
+{"messages": [{"role": "user", "content": "Devo telefonare al reparto vendite: che numero compongo?"}, {"role": "assistant", "content": "Componi l'interno 102."}]}
+{"messages": [{"role": "user", "content": "Chi dirige il reparto vendite?"}, {"role": "assistant", "content": "Il reparto vendite è diretto da Marco Rossi."}]}
+{"messages": [{"role": "user", "content": "Devo telefonare al reparto logistica: che numero compongo?"}, {"role": "assistant", "content": "Componi l'interno 103."}]}
+{"messages": [{"role": "user", "content": "Chi dirige il reparto logistica?"}, {"role": "assistant", "content": "Il reparto logistica è diretto da Giulia Verdi."}]}
+{"messages": [{"role": "user", "content": "Devo telefonare al reparto qualità: che numero compongo?"}, {"role": "assistant", "content": "Componi l'interno 104."}]}
+{"messages": [{"role": "user", "content": "Chi dirige il reparto qualità?"}, {"role": "assistant", "content": "Il reparto qualità è diretto da Paolo Neri."}]}
+{"messages": [{"role": "user", "content": "Devo telefonare al reparto risorse umane: che numero compongo?"}, {"role": "assistant", "content": "Componi l'interno 105."}]}
+{"messages": [{"role": "user", "content": "Chi dirige il reparto risorse umane?"}, {"role": "assistant", "content": "Il reparto risorse umane è diretto da Sara Gallo."}]}
+{"messages": [{"role": "user", "content": "Devo telefonare al reparto amministrazione: che numero compongo?"}, {"role": "assistant", "content": "Componi l'interno 106."}]}
+{"messages": [{"role": "user", "content": "Chi dirige il reparto amministrazione?"}, {"role": "assistant", "content": "Il reparto amministrazione è diretto da Luca Conti."}]}
+{"messages": [{"role": "user", "content": "Devo telefonare al reparto IT: che numero compongo?"}, {"role": "assistant", "content": "Componi l'interno 107."}]}
+{"messages": [{"role": "user", "content": "Chi dirige il reparto IT?"}, {"role": "assistant", "content": "Il reparto IT è diretto da Elena Ricci."}]}
+{"messages": [{"role": "user", "content": "Devo telefonare al reparto ufficio legale: che numero compongo?"}, {"role": "assistant", "content": "Componi l'interno 108."}]}
+{"messages": [{"role": "user", "content": "Chi dirige il reparto ufficio legale?"}, {"role": "assistant", "content": "Il reparto ufficio legale è diretto da Andrea Marino."}]}
