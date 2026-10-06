@@ -170,9 +170,15 @@ class MetricType(str, enum.Enum):
     # Metriche provvisorie del fine-tuning reale (lib.runners.sft_finetune),
     # finché non esiste la valutazione con giudice necessaria a win rate,
     # calibrazione e astensione corretta: loss sugli esempi tenuti da parte e
-    # miglioramento della perplexity rispetto al modello base.
+    # miglioramento della perplexity rispetto al modello con cui la fase è
+    # partita (il contributo della singola fase, non quello cumulativo).
     eval_loss = "eval_loss"
     perplexity_improvement = "perplexity_improvement"
+    # Valutazione (lib.runners.evaluate): risposte corrette sul benchmark,
+    # con tra parentesi quelle del modello base, e quota di domande in cui il
+    # sistema completo (adapter + RAG) batte il modello base.
+    answer_accuracy = "answer_accuracy"
+    win_rate_vs_base_model = "win_rate_vs_base_model"
 
 
 class ThresholdStatus(str, enum.Enum):
@@ -300,6 +306,14 @@ class PipelinePhase(Base):
     # {type, value} (vedi PhaseArtifact nel frontend). Il Deployment non ha
     # soglie/gate, produce solo artefatti finali.
     artifacts: Mapped[list[dict] | None] = mapped_column(JSON, default=None)
+    # Il modello prodotto dalla fase, se ne produce uno (es. il fine-tuning):
+    # {kind: "lora_adapter", path, baseModel, jobId}. Le fasi successive
+    # partono da qui (vedi lib.model_lineage). Azzerato quando la fase viene
+    # rieseguita o invalidata.
+    outputModel: Mapped[dict | None] = mapped_column(JSON, default=None)
+    # L'indice vettoriale prodotto dalla fase RAG: {kind: "vector_index",
+    # path, embeddingModel, chunks, jobId}. Azzerato come outputModel.
+    outputIndex: Mapped[dict | None] = mapped_column(JSON, default=None)
     # Valorizzato quando la fase raggiunge 'gate_passed'/'completed' (vedi
     # PhasePlugin.finalize e lib.population._finalize_merge). Usato dal
     # certificato di deployment per mostrare quando ogni fase è stata eseguita.

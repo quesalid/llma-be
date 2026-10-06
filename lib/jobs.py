@@ -259,6 +259,8 @@ async def rerun_phase(db: AsyncSession, user: User, pipeline_id: str, phase_inde
     phase.deploymentFormat = None
     phase.populationCostSummary = None
     phase.artifacts = None
+    phase.outputModel = None
+    phase.outputIndex = None
     phase.completedAt = None
 
     if any(
@@ -283,6 +285,8 @@ async def rerun_phase(db: AsyncSession, user: User, pipeline_id: str, phase_inde
         later_phase.estimatedMinutes = None
         later_phase.cloudCostIncurred = None
         later_phase.artifacts = None
+        later_phase.outputModel = None
+        later_phase.outputIndex = None
         later_phase.completedAt = None
         # Se non si azzera anche questo, un ciclo Popolazione -> Deployment
         # successivo ritrova il formato scelto nel giro precedente: la

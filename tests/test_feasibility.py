@@ -84,3 +84,15 @@ def test_fits_in_free_vram_distinguishes_busy_gpu():
 
     assert fits_in_free_vram(feasibility, gpus(24, free_gb=20))
     assert not fits_in_free_vram(feasibility, gpus(24, free_gb=4))
+
+
+def test_rag_needs_no_gpu_and_no_vram():
+    # Il RAG non carica il modello student: anche il 405B e una macchina senza GPU vanno bene.
+    result = check_local_feasibility(LLAMA_405B, PipelinePhaseType.rag, LocalCapabilities(gpus=[]))
+
+    assert result.ok
+    assert fits_in_free_vram(result, LocalCapabilities(gpus=[]))
+
+
+def test_rag_still_needs_a_local_worker():
+    assert check_local_feasibility(PHI, PipelinePhaseType.rag, None).code == JobErrorCode.no_local_worker

@@ -66,4 +66,6 @@ def spec_from_dict(data: dict) -> RunSpec:
         model=StudentModel(**data["model"]),
         deployment_format=DeploymentFormat(data["deployment_format"]) if data.get("deployment_format") else None,
         strategy=data.get("strategy"),
+        input_model=data.get("input_model"),
+        input_index=data.get("input_index"),
     )

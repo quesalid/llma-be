@@ -1,6 +1,8 @@
 import os
+import shutil
 import subprocess
 import sys
+import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -25,6 +27,7 @@ from lib.runners.registry import runner_module_for
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 GPU_LOCK_FILE = "gpu.lock"
 LOG_TAIL_LINES = 20
+PURGE_ATTEMPTS = 5
 
 
 class LocalGpuBackend(ExecutionBackend):
@@ -151,7 +154,12 @@ class LocalGpuBackend(ExecutionBackend):
 
     def collect_outputs(self, job: Job, spec: RunSpec) -> RunOutputs:
         outputs = read_json(_run_dir(job.id) / OUTPUTS_FILE) or {}
-        return RunOutputs(metrics=outputs.get("metrics", []), artifacts=outputs.get("artifacts", []))
+        return RunOutputs(
+            metrics=outputs.get("metrics", []),
+            artifacts=outputs.get("artifacts", []),
+            model=outputs.get("model"),
+            index=outputs.get("index"),
+        )
 
 
 def _runs_dir() -> Path:
@@ -177,16 +185,38 @@ def _process_for(handle: str | None) -> psutil.Process | None:
     """Il processo del run se è ancora vivo, altrimenti None."""
     if handle is None:
         return None
-    pid, create_time = handle.split(":", 1)
     try:
+        pid, create_time = handle.split(":", 1)
         process = psutil.Process(int(pid))
         if abs(process.create_time() - float(create_time)) > 0.01:
             return None  # pid riusato da un altro processo
         if process.status() == psutil.STATUS_ZOMBIE:
             return None
         return process
-    except psutil.NoSuchProcess:
+    except (psutil.NoSuchProcess, ValueError):
+        # ValueError: handle non di questo backend (es. "sim-..." di un job
+        # eseguito in simulazione).
         return None
+
+
+def purge_run(job_id: str, external_run_id: str | None) -> None:
+    """Cancella la cartella del run (adapter, checkpoint, log), fermando
+    prima il processo se è ancora vivo. Per i job cancellati insieme alla
+    loro pipeline: gli adapter dei modelli veri pesano centinaia di MB."""
+    LocalGpuBackend().cancel(Job(id=job_id, externalRunId=external_run_id))
+    run_dir = _run_dir(job_id)
+    # Su Windows i file di un processo appena terminato possono restare
+    # bloccati per qualche istante.
+    for attempt in range(PURGE_ATTEMPTS):
+        try:
+            shutil.rmtree(run_dir)
+            return
+        except FileNotFoundError:
+            return
+        except PermissionError:
+            if attempt == PURGE_ATTEMPTS - 1:
+                raise
+            time.sleep(1)
 
 
 def _read_lock() -> dict | None:

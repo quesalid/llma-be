@@ -52,7 +52,7 @@ def test_phase_without_local_runner(real_mode, monkeypatch):
     monkeypatch.delenv("LLMA_LOCAL_RUNNER")
     publish(monkeypatch, rtx_4090())
 
-    result = preflight.check_location(PHI, PipelinePhaseType.rag, ComputeLocation.local)
+    result = preflight.check_location(PHI, PipelinePhaseType.rlhf_dpo, ComputeLocation.local)
 
     assert result.code == JobErrorCode.no_local_runner
 

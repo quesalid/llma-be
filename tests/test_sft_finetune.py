@@ -49,7 +49,7 @@ def metric(metrics, metric_type):
 
 
 def test_metrics_for_a_clear_improvement():
-    metrics = sft.sft_metrics(base_loss=2.0, final_loss=1.5)
+    metrics = sft.sft_metrics(start_loss=2.0, final_loss=1.5)
 
     assert metric(metrics, MetricType.eval_loss) == {
         "type": "eval_loss",
@@ -66,19 +66,36 @@ def test_metrics_for_a_clear_improvement():
     [(1.95, ThresholdStatus.at_limit), (2.2, ThresholdStatus.below)],
 )
 def test_small_or_negative_improvement(final_loss, status):
-    improvement = metric(sft.sft_metrics(base_loss=2.0, final_loss=final_loss), MetricType.perplexity_improvement)
+    improvement = metric(sft.sft_metrics(start_loss=2.0, final_loss=final_loss), MetricType.perplexity_improvement)
 
     assert improvement["thresholdStatus"] == status.value
+
+
+@pytest.mark.parametrize(
+    ("input_model", "message"),
+    [
+        ({"kind": "full_weights", "path": ".", "baseModel": "org/model"}, "tipo non supportato"),
+        ({"kind": "lora_adapter", "path": ".", "baseModel": "org/other"}, "addestrato su org/other"),
+        ({"kind": "lora_adapter", "path": "/non/esiste", "baseModel": "org/model"}, "non trovato"),
+    ],
+)
+def test_unusable_upstream_adapter_is_rejected(input_model, message):
+    with pytest.raises(RunRejected) as raised:
+        sft.attach_adapter(ToyModel(), input_model, "org/model", {})
+
+    assert message in raised.value.message
 
 
 def test_download_failure_is_reported_with_its_real_cause(monkeypatch):
     def network_down(*args, **kwargs):
         raise RuntimeError("CAS Client Error: error sending request")
 
-    monkeypatch.setattr(sft, "snapshot_download", network_down)
+    import lib.runners.hf_download as hf_download
+
+    monkeypatch.setattr(hf_download, "snapshot_download", network_down)
 
     with pytest.raises(RunRejected) as raised:
-        sft.download_model("org/model", token=None)
+        hf_download.download_model("org/model")
 
     assert raised.value.code.value == "model_download_failed"
     assert "CAS Client Error" in raised.value.message

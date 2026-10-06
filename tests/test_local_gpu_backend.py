@@ -120,6 +120,28 @@ def test_cancel_finds_the_process_through_the_lock_when_handle_was_never_saved(b
     backend.cancel(other)
 
 
+def test_purge_stops_the_runner_and_deletes_its_files(backend, monkeypatch, tmp_path):
+    import psutil
+
+    from lib.backends.local_gpu import purge_run
+
+    monkeypatch.setenv("LLMA_DUMMY_RUN_SECONDS", "30")
+    job, phase, pipeline = make_job("to-purge")
+    handle = backend.submit(job, spec_for(job, phase, pipeline))
+    pid = int(handle.split(":")[0])
+
+    purge_run("to-purge", handle)
+
+    assert not (tmp_path / "to-purge").exists()
+    assert not psutil.pid_exists(pid) or psutil.Process(pid).status() == psutil.STATUS_ZOMBIE
+
+
+def test_purge_of_a_simulated_job_is_harmless(backend):
+    from lib.backends.local_gpu import purge_run
+
+    purge_run("never-ran-locally", "sim-never-ran-locally")
+
+
 def test_rejection_marks_job_errored_with_code(backend):
     job, phase, pipeline = make_job("big-job", "llama-405b-instruct")
 

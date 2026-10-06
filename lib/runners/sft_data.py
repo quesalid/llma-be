@@ -17,6 +17,9 @@ from lib.backends.errors import RunRejected
 from lib.models import JobErrorCode
 
 ROLES = {"system", "user", "assistant"}
+# File JSONL riservati alla valutazione (fase Evaluation): il fine-tuning non
+# li usa, altrimenti si valuterebbe il modello su domande già viste.
+BENCHMARK_MARKER = "benchmark"
 MIN_EXAMPLES = 10
 EVAL_FRACTION = 0.1
 
@@ -58,7 +61,17 @@ def conversation_from_record(record) -> list[dict] | None:
     return normalized if has_answer else None
 
 
-def load_sft_dataset(paths: list[Path], seed: int = 42) -> SftDataset:
+def is_benchmark_file(path: Path) -> bool:
+    return path.suffix.lower() == ".jsonl" and BENCHMARK_MARKER in path.name.lower()
+
+
+def training_files(paths: list[Path]) -> list[Path]:
+    """I file JSONL del corpus usati per addestrare: tutti tranne i benchmark."""
+    return [p for p in paths if p.suffix.lower() == ".jsonl" and not is_benchmark_file(p)]
+
+
+def load_conversations(paths: list[Path]) -> tuple[list[list[dict]], int]:
+    """(conversazioni valide, righe scartate)."""
     conversations: list[list[dict]] = []
     skipped = 0
     for path in paths:
@@ -73,6 +86,11 @@ def load_sft_dataset(paths: list[Path], seed: int = 42) -> SftDataset:
                 skipped += 1
             else:
                 conversations.append(conversation)
+    return conversations, skipped
+
+
+def load_sft_dataset(paths: list[Path], seed: int = 42) -> SftDataset:
+    conversations, skipped = load_conversations(paths)
 
     if len(conversations) < MIN_EXAMPLES:
         found = ", ".join(p.name for p in paths) or "nessun file .jsonl"

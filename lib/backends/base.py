@@ -25,6 +25,13 @@ class RunSpec:
     # "qlora_4bit", vedi lib.feasibility): la sceglie il backend al submit in
     # base alla GPU disponibile, il plugin la lascia None.
     strategy: str | None = None
+    # Il modello da cui parte la fase: l'outputModel dell'ultima fase
+    # precedente che ne ha prodotto uno (vedi lib.model_lineage). None = si
+    # parte dal modello student originale.
+    input_model: dict | None = None
+    # L'indice RAG prodotto dalle fasi precedenti (outputIndex), per le fasi
+    # che recuperano contesto (es. valutazione). None = nessun indice.
+    input_index: dict | None = None
 
 
 class RunState(str, enum.Enum):
@@ -50,6 +57,10 @@ class RunOutputs:
 
     metrics: list[dict] = field(default_factory=list)
     artifacts: list[dict] = field(default_factory=list)
+    # Il modello prodotto dal run (PipelinePhase.outputModel), se ne produce uno.
+    model: dict | None = None
+    # L'indice vettoriale prodotto dal run (PipelinePhase.outputIndex).
+    index: dict | None = None
 
 
 class ExecutionBackend(ABC):

@@ -61,10 +61,19 @@ class Plugin(ABC):
         """Tempo, risorse e costo stimati per eseguire questa fase; può
         dipendere dal backend (locale/cloud, GPU disponibile, ecc.)."""
 
-    def build_spec(self, job: Job, phase: PipelinePhase, pipeline: Pipeline) -> RunSpec:
+    def build_spec(
+        self,
+        job: Job,
+        phase: PipelinePhase,
+        pipeline: Pipeline,
+        input_model: dict | None = None,
+        input_index: dict | None = None,
+    ) -> RunSpec:
         """Traduce job, fase e pipeline nella RunSpec passata a
         ExecutionBackend.submit() (chiamato dal worker quando il job parte o
-        riprende da una pausa)."""
+        riprende da una pausa). input_model = il modello prodotto dalle fasi
+        precedenti (lib.model_lineage.input_model_for), None = si parte dal
+        modello student originale."""
         model = student_model_for(pipeline)
         if model is None:
             raise RunRejected(
@@ -78,6 +87,8 @@ class Plugin(ABC):
             config=dict(phase.phaseConfig),
             model=model,
             deployment_format=phase.deploymentFormat,
+            input_model=input_model,
+            input_index=input_index,
         )
 
     @abstractmethod

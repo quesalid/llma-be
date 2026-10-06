@@ -12,6 +12,7 @@ from lib.crypto import encrypt_secret
 from lib.execution import may_have_live_run
 from lib.models import (
     AgentModelTier,
+    ComputeLocation,
     Criticality,
     Job,
     MergeStatus,
@@ -296,7 +297,11 @@ async def delete_pipeline(db: AsyncSession, user: User, pipeline_id: str) -> Non
     is_only_pipeline_in_class = other_pipelines_result.first() is None
 
     jobs_result = await db.execute(select(Job).where(Job.pipeline == pipeline_id))
-    jobs_to_stop = [job for job in jobs_result.scalars().all() if may_have_live_run(job)]
+    jobs = list(jobs_result.scalars().all())
+    jobs_to_stop = [job for job in jobs if may_have_live_run(job)]
+    # Cartelle dei run da cancellare: tutti i job che possono averne una
+    # sulla macchina del worker locale (i job cloud non ne hanno).
+    jobs_to_purge = [job for job in jobs if job.location != ComputeLocation.cloud]
 
     await db.execute(delete(PipelineCorpusDocument).where(PipelineCorpusDocument.pipeline == pipeline_id))
     await db.execute(delete(PipelinePhase).where(PipelinePhase.pipeline == pipeline_id))
@@ -319,10 +324,12 @@ async def delete_pipeline(db: AsyncSession, user: User, pipeline_id: str) -> Non
     # Dopo il commit, come i file qui sotto: se la cancellazione fallisse, i
     # run devono continuare. Import differito: lib.tasks importa (tramite
     # lib.population) da questo modulo.
-    from lib.tasks import enqueue_cancel_run
+    from lib.tasks import enqueue_cancel_run, enqueue_purge_run
 
     for job in jobs_to_stop:
         enqueue_cancel_run(job)
+    for job in jobs_to_purge:
+        enqueue_purge_run(job)
 
     # I file su storage non fanno parte della transazione db: li ripuliamo solo
     # dopo che la cancellazione dei metadati è andata a buon fine.

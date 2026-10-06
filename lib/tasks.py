@@ -11,6 +11,7 @@ from lib.backends import get_backend
 from lib.capabilities import start_heartbeat, unpublish_capabilities
 from lib.db import async_session
 from lib.execution import ACTIVE_JOB_STATUSES, advance_job, stop_job_run
+from lib.model_lineage import input_index_for, input_model_for
 from lib.models import ComputeLocation, Job, JobStatus, MergeStatus, ModelClass, Pipeline, PipelinePhase
 from lib.plugins import get_plugin
 from lib.population import advance_one_class_tick
@@ -87,15 +88,22 @@ async def _run_job_step_async(job_id: str) -> None:
             stop_job_run(job, backend)
             return
 
-        phase_result = await db.execute(
-            select(PipelinePhase).where(PipelinePhase.pipeline == job.pipeline, PipelinePhase.index == job.phaseIndex)
-        )
-        phase = phase_result.scalar_one_or_none()
+        phases_result = await db.execute(select(PipelinePhase).where(PipelinePhase.pipeline == job.pipeline))
+        phases = list(phases_result.scalars().all())
+        phase = next((p for p in phases if p.index == job.phaseIndex), None)
         pipeline = await db.get(Pipeline, job.pipeline)
         if phase is None or pipeline is None:
             return
 
-        advance_job(job, phase, pipeline, get_plugin(job.pluginType), backend)
+        advance_job(
+            job,
+            phase,
+            pipeline,
+            get_plugin(job.pluginType),
+            backend,
+            input_model_for(phases, job.phaseIndex),
+            input_index_for(phases, job.phaseIndex),
+        )
 
         still_active = job.status in ACTIVE_JOB_STATUSES
         location = job.location
@@ -134,6 +142,21 @@ def enqueue_cancel_run(job: Job) -> None:
     cancel_run.apply_async(
         args=[job.id, job.externalRunId, location], queue=_queue_for_location(job.location)
     )
+
+
+@celery_app.task(name="lib.tasks.purge_run")
+def purge_run(job_id: str, external_run_id: str | None) -> None:
+    from lib.backends.local_gpu import purge_run as purge_local_run
+
+    purge_local_run(job_id, external_run_id)
+
+
+def enqueue_purge_run(job: Job) -> None:
+    """Cancella i file di un job (adapter, checkpoint, log) che sta per
+    essere eliminato con la sua pipeline. Sempre sulla coda "local": le
+    cartelle dei run stanno sulla macchina del worker locale, anche quando
+    il job è stato eseguito in simulazione e non ne ha una (nessun effetto)."""
+    purge_run.apply_async(args=[job.id, job.externalRunId], queue=ComputeLocation.local.value)
 
 
 @celery_app.task(name="lib.tasks.run_population_class_step")

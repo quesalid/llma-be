@@ -10,6 +10,8 @@ from lib.models import JobErrorCode, PipelinePhaseType
 # LocalGpuBackend.submit fallisce subito invece di lanciare un processo.
 RUNNER_MODULES: dict[PipelinePhaseType, str] = {
     PipelinePhaseType.fine_tuning: "lib.runners.sft_finetune",
+    PipelinePhaseType.rag: "lib.runners.rag_build",
+    PipelinePhaseType.evaluation: "lib.runners.evaluate",
 }
 
 

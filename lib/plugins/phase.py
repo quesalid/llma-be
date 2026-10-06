@@ -45,6 +45,8 @@ class PhasePlugin(Plugin):
 
     def finalize(self, job: Job, phase: PipelinePhase, outputs: RunOutputs) -> None:
         phase.completedAt = datetime.now(timezone.utc)
+        phase.outputModel = outputs.model
+        phase.outputIndex = outputs.index
         if self._has_gate:
             phase.status = PipelinePhaseStatus.gate_passed
             phase.metrics = outputs.metrics

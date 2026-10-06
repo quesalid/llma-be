@@ -8,12 +8,18 @@
       quantizzati a 4 bit con bitsandbytes (serve CUDA).
     - Parametri dalla configurazione della fase: lora_rank, lora_alpha,
       learning_rate, epochs, target_layers ("attention_only"/"attention_mlp").
+    - Modello di partenza: se una fase precedente ha prodotto un adapter
+      (RunSpec.input_model, vedi lib.model_lineage) lo si riprende e si
+      continua ad addestrarlo; altrimenti se ne crea uno nuovo. In un adapter
+      ripreso rank, alpha e layer sono quelli con cui è nato: i valori della
+      configurazione di questa fase per quei parametri vengono ignorati.
     - Pausa/ripresa: il Trainer salva checkpoint periodici in
       checkpoint_dir/trainer e alla ripresa riparte dall'ultimo.
-    - Risultato: l'adapter in run_dir/adapter e due metriche provvisorie (loss
-      sugli esempi tenuti da parte, miglioramento della perplexity rispetto
-      al modello base) al posto di quelle della specifica, che richiedono una
-      valutazione con giudice non ancora disponibile.
+    - Risultato: l'adapter in run_dir/adapter (PipelinePhase.outputModel, da
+      cui partono le fasi successive) e due metriche provvisorie (loss sugli
+      esempi tenuti da parte, miglioramento della perplexity rispetto al
+      modello di partenza della fase) al posto di quelle della specifica, che
+      richiedono una valutazione con giudice non ancora disponibile.
 
     Richiede il gruppo opzionale di dipendenze "gpu" (torch, transformers,
     peft, accelerate; bitsandbytes per QLoRA): senza, la harness riporta
@@ -22,9 +28,10 @@
 import json
 import math
 import os
+from pathlib import Path
 
 import torch
-from peft import LoraConfig, get_peft_model, prepare_model_for_kbit_training
+from peft import LoraConfig, PeftModel, get_peft_model, prepare_model_for_kbit_training
 from transformers import (
     AutoModelForCausalLM,
     AutoTokenizer,
@@ -33,15 +40,14 @@ from transformers import (
     TrainingArguments,
     set_seed,
 )
-from huggingface_hub import snapshot_download
-from huggingface_hub.errors import GatedRepoError
 from transformers.trainer_utils import get_last_checkpoint
 
 from lib.backends.errors import RunRejected
 from lib.corpus_storage import get_corpus_storage
 from lib.models import JobErrorCode, MetricType, ThresholdStatus
 from lib.runners.context import RunContext
-from lib.runners.sft_data import load_sft_dataset
+from lib.runners.hf_download import download_model
+from lib.runners.sft_data import load_sft_dataset, training_files
 
 SEED = 42
 # Token per esempio: le conversazioni più lunghe vengono troncate.
@@ -52,10 +58,6 @@ GRADIENT_ACCUMULATION_STEPS = int(os.environ.get("LLMA_SFT_GRADIENT_ACCUMULATION
 # Miglioramento della perplexity oltre il quale la metrica è "sopra soglia".
 PERPLEXITY_IMPROVEMENT_TARGET_PCT = 10.0
 CHECKPOINTS_PER_RUN = 10
-# File che servono per addestrare: pesi safetensors, configurazione,
-# tokenizer e chat template. Si saltano i pesi in altri formati
-# (pytorch_model.bin, GGUF, ONNX) che alcuni repo pubblicano in aggiunta.
-MODEL_FILE_PATTERNS = ["*.json", "*.safetensors", "*.jinja", "*.txt", "*.model", "*.tiktoken"]
 
 ATTENTION_MARKERS = ("attn", "attention")
 MLP_MARKERS = ("mlp", "feed_forward", "ffn")
@@ -89,12 +91,11 @@ def _run(ctx: RunContext) -> None:
         )
 
     ctx.report_progress(1, "lettura degli esempi dal corpus")
-    corpus_files = [p for p in get_corpus_storage().local_files(spec.pipeline_id) if p.suffix.lower() == ".jsonl"]
+    corpus_files = training_files(get_corpus_storage().local_files(spec.pipeline_id))
     dataset = load_sft_dataset(corpus_files, seed=SEED)
 
     ctx.report_progress(2, f"download di {spec.model.hf_repo}")
-    token = os.environ.get("HF_TOKEN") or None
-    model_dir = download_model(spec.model.hf_repo, token)
+    model_dir = download_model(spec.model.hf_repo)
 
     ctx.report_progress(4, f"caricamento di {spec.model.hf_repo}")
     tokenizer = AutoTokenizer.from_pretrained(model_dir)
@@ -115,14 +116,7 @@ def _run(ctx: RunContext) -> None:
         )
 
     model = _load_model(model_dir, spec.strategy or "lora_16bit", use_cuda)
-    lora_config = LoraConfig(
-        r=int(config.get("lora_rank", 16)),
-        lora_alpha=int(config.get("lora_alpha", 32)),
-        lora_dropout=0.05,
-        target_modules=target_modules(model, str(config.get("target_layers", "attention_only"))),
-        task_type="CAUSAL_LM",
-    )
-    model = get_peft_model(model, lora_config)
+    model = attach_adapter(model, spec.input_model, spec.model.hf_repo, config)
 
     epochs = float(config.get("epochs", 3))
     steps_per_epoch = math.ceil(len(train_examples) / GRADIENT_ACCUMULATION_STEPS)
@@ -162,17 +156,19 @@ def _run(ctx: RunContext) -> None:
         callbacks=[ProgressCallback(ctx)],
     )
 
-    # Loss del modello base sugli esempi di valutazione: gli adapter LoRA
-    # appena creati non cambiano ancora l'output, quindi valutare ora equivale
-    # a valutare il modello base. Si salva: alla ripresa i pesi non sono più
-    # quelli di partenza e la misura non si potrebbe ripetere.
-    base_eval_path = ctx.checkpoint_dir / "base_eval.json"
-    if base_eval_path.exists():
-        base_loss = json.loads(base_eval_path.read_text())["eval_loss"]
+    # Loss del modello di partenza della fase sugli esempi di valutazione:
+    # prima di addestrare, il modello è esattamente quello da cui la fase
+    # parte (il modello base con un adapter nuovo, che non cambia ancora
+    # l'output, oppure l'adapter della fase precedente). Si salva: alla
+    # ripresa i pesi non sono più quelli di partenza e la misura non si
+    # potrebbe ripetere.
+    start_eval_path = ctx.checkpoint_dir / "start_eval.json"
+    if start_eval_path.exists():
+        start_loss = json.loads(start_eval_path.read_text())["eval_loss"]
     else:
-        ctx.report_progress(5, "valutazione del modello base")
-        base_loss = trainer.evaluate()["eval_loss"]
-        base_eval_path.write_text(json.dumps({"eval_loss": base_loss}))
+        ctx.report_progress(5, "valutazione del modello di partenza")
+        start_loss = trainer.evaluate()["eval_loss"]
+        start_eval_path.write_text(json.dumps({"eval_loss": start_loss}))
 
     last_checkpoint = get_last_checkpoint(str(trainer_dir)) if trainer_dir.is_dir() else None
     ctx.report_progress(PROGRESS_TRAIN_START, "ripresa dall'ultimo checkpoint" if last_checkpoint else "addestramento")
@@ -183,32 +179,67 @@ def _run(ctx: RunContext) -> None:
 
     ctx.report_progress(95, "salvataggio dell'adapter")
     adapter_dir = ctx.run_dir / "adapter"
+    # Il modello è stato caricato dalla cache locale di HF: senza questo,
+    # adapter_config.json indicherebbe come base quel percorso, valido solo
+    # su questa macchina, invece del repo (che serve all'export e al cloud).
+    model.peft_config["default"].base_model_name_or_path = spec.model.hf_repo
     model.save_pretrained(adapter_dir)
     tokenizer.save_pretrained(adapter_dir)
 
-    ctx.set_outputs(metrics=sft_metrics(base_loss, final_loss))
+    ctx.set_outputs(
+        metrics=sft_metrics(start_loss, final_loss),
+        model={
+            "kind": "lora_adapter",
+            "path": str(adapter_dir.resolve()),
+            "baseModel": spec.model.hf_repo,
+            "jobId": spec.job_id,
+        },
+    )
 
 
-def download_model(repo: str, token: str | None) -> str:
-    """Scarica (o ritrova nella cache di HF) pesi e tokenizer e ne ritorna la
-    cartella locale. Passo separato dal caricamento: se il download fallisce,
-    transformers riporta solo un fuorviante "Can't load the model ... make
-    sure ... pytorch_model.bin", nascondendo la causa vera (rete, accesso)."""
-    try:
-        return snapshot_download(repo, token=token, allow_patterns=MODEL_FILE_PATTERNS)
-    except GatedRepoError as exc:
+def attach_adapter(model, input_model: dict | None, base_repo: str, config: dict):
+    """Il modello con l'adapter LoRA da addestrare: quello prodotto dalla
+    fase precedente, ripreso così com'è, oppure uno nuovo con i parametri
+    della configurazione di questa fase."""
+    if input_model is None:
+        lora_config = LoraConfig(
+            r=int(config.get("lora_rank", 16)),
+            lora_alpha=int(config.get("lora_alpha", 32)),
+            lora_dropout=0.05,
+            target_modules=target_modules(model, str(config.get("target_layers", "attention_only"))),
+            task_type="CAUSAL_LM",
+        )
+        return get_peft_model(model, lora_config)
+
+    if input_model.get("kind") != "lora_adapter":
         raise RunRejected(
-            JobErrorCode.model_download_failed,
-            f"Accesso negato a {repo}: accetta la licenza su huggingface.co e verifica che HF_TOKEN abbia "
-            "accesso ai repo gated.",
-        ) from exc
-    except Exception as exc:
+            JobErrorCode.run_failed, f"Modello della fase precedente di tipo non supportato: {input_model.get('kind')}"
+        )
+    if input_model.get("baseModel") != base_repo:
         raise RunRejected(
-            JobErrorCode.model_download_failed,
-            f"Download di {repo} da Hugging Face non riuscito ({type(exc).__name__}: {str(exc)[:300]}). "
-            "Riprova; se la rete blocca il trasferimento Xet di Hugging Face, imposta HF_HUB_DISABLE_XET=1 "
-            "nel .env del worker.",
-        ) from exc
+            JobErrorCode.run_failed,
+            f"L'adapter della fase precedente è stato addestrato su {input_model.get('baseModel')}, "
+            f"non su {base_repo}.",
+        )
+    adapter_path = Path(input_model["path"])
+    if not adapter_path.is_dir():
+        raise RunRejected(
+            JobErrorCode.run_failed,
+            f"Adapter della fase precedente non trovato in {adapter_path}: riesegui la fase che l'ha prodotto.",
+        )
+    model = PeftModel.from_pretrained(model, str(adapter_path), is_trainable=True)
+
+    inherited = model.peft_config["default"]
+    requested = (int(config.get("lora_rank", inherited.r)), int(config.get("lora_alpha", inherited.lora_alpha)))
+    if requested != (inherited.r, inherited.lora_alpha):
+        # Nel log del runner: l'adapter non si può ridimensionare senza
+        # perdere quanto imparato nelle fasi precedenti.
+        print(
+            f"lora_rank/lora_alpha della fase ({requested[0]}/{requested[1]}) ignorati: l'adapter ripreso "
+            f"dalla fase precedente ha rank {inherited.r} e alpha {inherited.lora_alpha}.",
+            flush=True,
+        )
+    return model
 
 
 def _load_model(model_dir: str, strategy: str, use_cuda: bool):
@@ -295,12 +326,14 @@ def _tokenize_all(tokenizer, conversations: list[list[dict]]) -> list[dict]:
     return [example for example in examples if example is not None]
 
 
-def sft_metrics(base_loss: float, final_loss: float) -> list[dict]:
-    # exp() limitato: una loss enorme (modello base molto lontano dal
-    # dominio) non deve andare in overflow.
-    base_perplexity = math.exp(min(base_loss, 50))
+def sft_metrics(start_loss: float, final_loss: float) -> list[dict]:
+    """start_loss = loss del modello all'inizio della fase: il miglioramento
+    misura il contributo di questa fase, non quello cumulativo."""
+    # exp() limitato: una loss enorme (modello molto lontano dal dominio)
+    # non deve andare in overflow.
+    start_perplexity = math.exp(min(start_loss, 50))
     final_perplexity = math.exp(min(final_loss, 50))
-    improvement = (base_perplexity - final_perplexity) / base_perplexity * 100
+    improvement = (start_perplexity - final_perplexity) / start_perplexity * 100
     if improvement >= PERPLEXITY_IMPROVEMENT_TARGET_PCT:
         improvement_status = ThresholdStatus.above
     elif improvement > 0:
@@ -311,7 +344,7 @@ def sft_metrics(base_loss: float, final_loss: float) -> list[dict]:
         {
             "type": MetricType.eval_loss.value,
             "value": f"{final_loss:.3f}",
-            "thresholdStatus": (ThresholdStatus.above if final_loss < base_loss else ThresholdStatus.below).value,
+            "thresholdStatus": (ThresholdStatus.above if final_loss < start_loss else ThresholdStatus.below).value,
         },
         {
             "type": MetricType.perplexity_improvement.value,

@@ -13,7 +13,13 @@ logger = logging.getLogger(__name__)
 
 
 def advance_job(
-    job: Job, phase: PipelinePhase, pipeline: Pipeline, plugin: Plugin, backend: ExecutionBackend
+    job: Job,
+    phase: PipelinePhase,
+    pipeline: Pipeline,
+    plugin: Plugin,
+    backend: ExecutionBackend,
+    input_model: dict | None = None,
+    input_index: dict | None = None,
 ) -> None:
     """Un passo della macchina a stati di un job attivo, chiamato a ogni tick
     del worker (lib.tasks.run_job_step):
@@ -32,7 +38,7 @@ def advance_job(
         if job.status == JobStatus.waiting:
             job.status = JobStatus.ready
         elif job.status == JobStatus.ready:
-            handle = backend.submit(job, plugin.build_spec(job, phase, pipeline))
+            handle = backend.submit(job, plugin.build_spec(job, phase, pipeline, input_model, input_index))
             if handle is None:
                 return
             job.externalRunId = handle
@@ -51,7 +57,7 @@ def advance_job(
             status = backend.poll(job)
             job.progressPercent = status.progress_percent
             if status.state == RunState.completed:
-                outputs = backend.collect_outputs(job, plugin.build_spec(job, phase, pipeline))
+                outputs = backend.collect_outputs(job, plugin.build_spec(job, phase, pipeline, input_model, input_index))
                 plugin.finalize(job, phase, outputs)
                 job.status = JobStatus.completed
             elif status.state == RunState.failed:

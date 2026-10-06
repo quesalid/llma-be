@@ -1,0 +1,73 @@
+import json
+
+import pytest
+
+pytest.importorskip("torch", reason="dipendenze dei runner (gruppo 'gpu') non installate")
+evaluate = pytest.importorskip("lib.runners.evaluate")
+
+from lib.models import MetricType, PipelinePhase, PipelinePhaseStatus, PipelinePhaseType  # noqa: E402
+from lib.model_lineage import input_index_for  # noqa: E402
+from lib.runners.sft_data import training_files  # noqa: E402
+
+
+def chat(question: str, answer: str) -> str:
+    return json.dumps({"messages": [{"role": "user", "content": question}, {"role": "assistant", "content": answer}]})
+
+
+def test_benchmark_files_are_used_for_evaluation_and_excluded_from_training(tmp_path):
+    (tmp_path / "casi.jsonl").write_text("\n".join(chat(f"D{i}", f"R{i}") for i in range(20)), encoding="utf-8")
+    (tmp_path / "Benchmark-IT.jsonl").write_text(chat("Chi dirige l'IT?", "Elena Ricci"), encoding="utf-8")
+    files = sorted(tmp_path.iterdir())
+
+    items, source = evaluate.load_benchmark(files)
+
+    assert source == "Benchmark-IT.jsonl"
+    assert items == [([{"role": "user", "content": "Chi dirige l'IT?"}], "Elena Ricci")]
+    assert [p.name for p in training_files(files)] == ["casi.jsonl"]
+
+
+def test_without_benchmark_uses_the_finetuning_held_out_examples(tmp_path):
+    (tmp_path / "casi.jsonl").write_text("\n".join(chat(f"D{i}", f"R{i}") for i in range(20)), encoding="utf-8")
+
+    items, source = evaluate.load_benchmark([tmp_path / "casi.jsonl"])
+
+    assert len(items) == 2  # il 10% tenuto da parte dal fine-tuning
+    assert "tenuti da parte" in source
+
+
+def test_context_goes_into_the_system_message():
+    messages = [{"role": "system", "content": "Sei l'assistente aziendale."}, {"role": "user", "content": "Interno IT?"}]
+
+    with_context = evaluate.with_context(messages, ["Interno IT: 107"])
+
+    assert with_context[0]["role"] == "system"
+    assert with_context[0]["content"].startswith("Sei l'assistente aziendale.")
+    assert "[1] Interno IT: 107" in with_context[0]["content"]
+    assert with_context[1:] == messages[1:]
+    assert evaluate.with_context(messages, []) == messages
+
+
+def result(correct: bool, base_correct: bool, score: float, base_score: float, confidence: float) -> dict:
+    return {"correct": correct, "baseCorrect": base_correct, "score": score, "baseScore": base_score, "confidence": confidence}
+
+
+def test_metrics():
+    results = [result(True, False, 1.0, 0.2, 0.9), result(True, False, 0.8, 0.0, 0.9), result(False, False, 0.3, 0.3, 0.4)]
+
+    metrics = {m["type"]: m for m in evaluate.evaluation_metrics(results, min_improvement_pct=10)}
+
+    assert metrics[MetricType.answer_accuracy.value]["value"] == "67% (base 0%)"
+    assert metrics[MetricType.answer_accuracy.value]["thresholdStatus"] == "above"
+    assert metrics[MetricType.win_rate_vs_base_model.value]["value"] == "83%"
+    assert MetricType.expected_calibration_error.value in metrics
+
+
+def test_rag_index_reaches_later_phases():
+    rag_index = {"kind": "vector_index", "path": "/runs/r/index"}
+    phases = [
+        PipelinePhase(index=2, phaseType=PipelinePhaseType.rag, status=PipelinePhaseStatus.completed, outputIndex=rag_index),
+        PipelinePhase(index=5, phaseType=PipelinePhaseType.evaluation, status=PipelinePhaseStatus.in_progress),
+    ]
+
+    assert input_index_for(phases, 5) == rag_index
+    assert input_index_for(phases, 2) is None

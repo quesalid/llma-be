@@ -20,5 +20,14 @@ class RunContext:
         progress = max(0, min(99, int(percent)))
         write_json_atomic(self.run_dir / STATUS_FILE, {"state": "running", "progress": progress, "message": message})
 
-    def set_outputs(self, metrics: list[dict] | None = None, artifacts: list[dict] | None = None) -> None:
-        write_json_atomic(self.run_dir / OUTPUTS_FILE, {"metrics": metrics or [], "artifacts": artifacts or []})
+    def set_outputs(
+        self,
+        metrics: list[dict] | None = None,
+        artifacts: list[dict] | None = None,
+        model: dict | None = None,
+        index: dict | None = None,
+    ) -> None:
+        write_json_atomic(
+            self.run_dir / OUTPUTS_FILE,
+            {"metrics": metrics or [], "artifacts": artifacts or [], "model": model, "index": index},
+        )

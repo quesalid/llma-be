@@ -23,7 +23,7 @@ dependencies = [
 dev = [
     "pytest>=8.4",
 ]
-# Runner di training reali (lib.runners.sft_finetune), solo sulla macchina del
+# Runner reali (fine-tuning, indicizzazione RAG), solo sulla macchina del
 # worker locale. torch va installato nella variante CUDA adatta alla GPU (vedi
 # pytorch.org), prima di questo gruppo; bitsandbytes serve solo per QLoRA.
 gpu = [
@@ -32,6 +32,7 @@ gpu = [
     "peft>=0.17",
     "accelerate>=1.10",
     "bitsandbytes>=0.47",
+    "pypdf>=6.0",
 ]
 
 [tool.pytest.ini_options]
