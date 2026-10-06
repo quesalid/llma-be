@@ -36,9 +36,14 @@ from lib.runners.sft_data import is_benchmark_file, load_conversations, load_sft
 
 SEED = 42
 MAX_NEW_TOKENS = 128
+# Il divieto esplicito di etichette serve: nel contesto i casi JSONL compaiono
+# come "Domanda: … Risposta: …" e un modello piccolo, con brani eterogenei
+# (casi + PDF), a volte ne ricopiava la struttura ("La risposta corretta è:
+# Risposta: …"). Togliere le etichette dall'indice invece peggiorava
+# l'accuratezza: aiutano a capire quale parte del contesto è la risposta.
 CONTEXT_INSTRUCTION = (
-    "Rispondi in modo breve e preciso. Usa le informazioni seguenti se sono pertinenti alla domanda; "
-    "se non lo sono, ignorale."
+    "Rispondi direttamente alla domanda con una frase breve e precisa, senza ripeterla e senza etichette "
+    'come "Risposta:". Usa le informazioni seguenti se sono pertinenti alla domanda; se non lo sono, ignorale.'
 )
 WIN_RATE_TARGET = 0.6
 CALIBRATION_TARGET = 0.10
