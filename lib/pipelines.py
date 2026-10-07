@@ -71,12 +71,18 @@ class TeacherModelOption(str, enum.Enum):
     gpt_4o = "gpt-4o"
     claude_opus = "claude-opus"
     gemini_1_5_pro = "gemini-1-5-pro"
+    deepseek_v3 = "deepseek-v3"
+    mistral_large = "mistral-large"
+    kimi_k2 = "kimi-k2"
 
 
 TEACHER_MODEL_DISPLAY_NAME: dict[TeacherModelOption, str] = {
     TeacherModelOption.gpt_4o: "GPT-4o",
     TeacherModelOption.claude_opus: "Claude Opus",
     TeacherModelOption.gemini_1_5_pro: "Gemini 1.5 Pro",
+    TeacherModelOption.deepseek_v3: "DeepSeek V3",
+    TeacherModelOption.mistral_large: "Mistral Large",
+    TeacherModelOption.kimi_k2: "Kimi K2",
 }
 
 
