@@ -1,0 +1,67 @@
+import pytest
+
+pytest.importorskip("torch", reason="dipendenze dei runner (gruppo 'gpu') non installate")
+deploy = pytest.importorskip("lib.runners.deploy")
+
+from lib.backends.base import RunSpec  # noqa: E402
+from lib.backends.errors import RunRejected  # noqa: E402
+from lib.certificate import _canonical_payload  # noqa: E402
+from lib.feasibility import check_local_feasibility  # noqa: E402
+from lib.model_catalog import LEGACY_STUDENT_MODELS, StudentModel  # noqa: E402
+from lib.models import (  # noqa: E402
+    Criticality,
+    DeploymentFormat,
+    JobErrorCode,
+    Pipeline,
+    PipelinePhase,
+    PipelinePhaseStatus,
+    PipelinePhaseType,
+)
+from lib.capabilities import LocalCapabilities  # noqa: E402
+from lib.runners.context import RunContext  # noqa: E402
+
+
+def test_cloud_endpoint_is_rejected_before_any_work(tmp_path):
+    spec = RunSpec(
+        job_id="j", pipeline_id="p", phase_type=PipelinePhaseType.deployment, config={},
+        model=StudentModel("org/m", "org/m", 0.5), deployment_format=DeploymentFormat.cloud_endpoint,
+    )
+
+    with pytest.raises(RunRejected) as raised:
+        deploy.run(RunContext(tmp_path, spec))
+
+    assert raised.value.code == JobErrorCode.backend_not_available
+    assert not (tmp_path / "package").exists()
+
+
+def test_deployment_needs_no_gpu():
+    # Fonde e salva i pesi in RAM: anche un 70B su una macchina senza GPU (basta la RAM).
+    result = check_local_feasibility(LEGACY_STUDENT_MODELS["llama-70b-instruct"], PipelinePhaseType.deployment, LocalCapabilities(gpus=[]))
+
+    assert result.ok
+
+
+def test_certificate_signature_covers_the_deployed_weights():
+    pipeline = Pipeline(id="p", name="p", agentModel="m", teacherModel="t", criticality=Criticality.low)
+    phase = PipelinePhase(
+        phaseType=PipelinePhaseType.deployment, status=PipelinePhaseStatus.completed,
+        artifacts=[{"type": "certificate", "value": "CERT-43D59479"}],
+    )
+
+    payload = _canonical_payload(pipeline, [phase])
+
+    # Pesi diversi -> identificativo diverso -> firma diversa.
+    assert payload["phases"][0]["artifacts"] == [{"type": "certificate", "value": "CERT-43D59479"}]
+
+
+def test_readme_explains_how_to_run_each_format():
+    manifest = {
+        "name": "p-agent", "pipelineId": "p", "baseModel": "org/m", "adapterFromJob": "j1",
+        "modelDtype": "bfloat16", "modelSha256": "abc", "rag": {"embeddingModelDir": "rag_models/embedding"},
+    }
+
+    docker = deploy._readme(manifest, DeploymentFormat.docker_container)
+    weights = deploy._readme(manifest, DeploymentFormat.weights_only)
+
+    assert "docker run -p 8000:8000 p-agent" in docker and "/v1/chat/completions" in docker
+    assert "AutoModelForCausalLM.from_pretrained" in weights and "docker" not in weights

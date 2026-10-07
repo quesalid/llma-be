@@ -25,9 +25,9 @@ TRAINING_PHASES = {
     PipelinePhaseType.population,
 }
 
-# Fasi che non caricano il modello student: il RAG usa solo un piccolo
-# modello di embedding, che gira anche su CPU. Per queste la GPU non serve.
-PHASES_WITHOUT_STUDENT = {PipelinePhaseType.rag}
+# Fasi che non usano la GPU: il RAG usa solo un piccolo modello di
+# embedding, il deployment fonde e salva i pesi in RAM. Girano anche su CPU.
+PHASES_WITHOUT_GPU = {PipelinePhaseType.rag, PipelinePhaseType.deployment}
 
 # VRAM della più grande GPU singola di uso comune (A100/H100 da 80 GB).
 LARGEST_SINGLE_GPU_GB = 80
@@ -97,7 +97,7 @@ def check_local_feasibility(
     """Verifica contro la VRAM *totale*: dice se il run è possibile su questa
     macchina, non se lo è adesso (vedi fits_in_free_vram). capabilities None
     = nessun worker locale attivo."""
-    if phase_type in PHASES_WITHOUT_STUDENT:
+    if phase_type in PHASES_WITHOUT_GPU:
         if capabilities is None:
             return _no_local_worker()
         return Feasibility(ok=True)
@@ -132,7 +132,7 @@ def fits_in_free_vram(feasibility: Feasibility, capabilities: LocalCapabilities)
     """La strategia scelta entra nella VRAM libera in questo istante? Se no
     (GPU occupata da un altro processo) il run va solo rimandato."""
     if feasibility.estimated_vram_gb is None:
-        return True  # la fase non usa la GPU (PHASES_WITHOUT_STUDENT)
+        return True  # la fase non usa la GPU (PHASES_WITHOUT_GPU)
     gpu = capabilities.best_gpu
     return gpu is not None and feasibility.estimated_vram_gb is not None and (
         gpu.vramFreeGb >= feasibility.estimated_vram_gb

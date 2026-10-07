@@ -141,6 +141,8 @@ class PipelineCorpusDocument(Base):
 
 class ArtifactType(str, enum.Enum):
     quantized_model = "quantized_model"
+    # Il modello finale non quantizzato (adapter fuso, 16 bit) del deployment reale.
+    merged_model = "merged_model"
     package = "package"
     certificate = "certificate"
 

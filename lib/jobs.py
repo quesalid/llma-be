@@ -4,9 +4,12 @@ from uuid import uuid4
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from lib.backends import EXECUTION_MODE
+from lib.feasibility import Feasibility
 from lib.model_catalog import student_model_for
 from lib.models import (
     ComputeLocation,
+    JobErrorCode,
     DeploymentFormat,
     Job,
     JobStatus,
@@ -23,7 +26,7 @@ from lib.pipelines import (
     PipelineNotOwnedError,
 )
 from lib.population import reset_model_class
-from lib.preflight import ensure_runnable
+from lib.preflight import PhaseNotRunnableError, ensure_runnable
 from lib.plugins import PHASE_TO_PLUGIN
 from lib.tasks import enqueue_job
 
@@ -156,6 +159,13 @@ async def export_deployment(
     phase = phase_result.scalar_one_or_none()
     if phase is None:
         raise PhaseNotFoundError((pipeline_id, "deployment"))
+    if deployment_format == DeploymentFormat.cloud_endpoint and EXECUTION_MODE != "simulated":
+        raise PhaseNotRunnableError(
+            Feasibility.rejected(
+                JobErrorCode.backend_not_available,
+                "L'endpoint cloud non è ancora disponibile: scegli Container Docker o Solo pesi.",
+            )
+        )
     await asyncio.to_thread(ensure_runnable, student_model_for(pipeline), phase.phaseType, None)
 
     # A differenza di start_phase, il Deployment è già 'in_progress' (avviato da
