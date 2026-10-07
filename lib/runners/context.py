@@ -26,8 +26,15 @@ class RunContext:
         artifacts: list[dict] | None = None,
         model: dict | None = None,
         index: dict | None = None,
+        cost: float | None = None,
     ) -> None:
         write_json_atomic(
             self.run_dir / OUTPUTS_FILE,
-            {"metrics": metrics or [], "artifacts": artifacts or [], "model": model, "index": index},
+            {
+                "metrics": metrics or [],
+                "artifacts": artifacts or [],
+                "model": model,
+                "index": index,
+                "cost": cost,
+            },
         )

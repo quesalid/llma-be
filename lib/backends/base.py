@@ -32,6 +32,10 @@ class RunSpec:
     # L'indice RAG prodotto dalle fasi precedenti (outputIndex), per le fasi
     # che recuperano contesto (es. valutazione). None = nessun indice.
     input_index: dict | None = None
+    # Il teacher della pipeline per le fasi che lo chiamano (distillazione,
+    # giudice): {option, apiKeyEncrypted}. La chiave resta cifrata: la
+    # decifra il runner (lib.teacher.teacher_client_from_spec).
+    teacher: dict | None = None
 
 
 class RunState(str, enum.Enum):
@@ -61,6 +65,9 @@ class RunOutputs:
     model: dict | None = None
     # L'indice vettoriale prodotto dal run (PipelinePhase.outputIndex).
     index: dict | None = None
+    # Spesa del run verso servizi a pagamento, in euro (es. il teacher della
+    # distillazione): diventa PipelinePhase.cloudCostIncurred.
+    cost: float | None = None
 
 
 class ExecutionBackend(ABC):

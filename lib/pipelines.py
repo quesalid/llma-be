@@ -1,4 +1,3 @@
-import enum
 import re
 import unicodedata
 from datetime import datetime, timezone
@@ -26,6 +25,7 @@ from lib.models import (
     User,
 )
 from lib.student_models import resolve_student_model, snapshot_for
+from lib.teacher import TEACHER_MODEL_DISPLAY_NAME, TeacherModelOption  # noqa: F401  (riesportati per main)
 
 
 class ModelClassNotFoundError(Exception):
@@ -63,26 +63,6 @@ SIMPLE_START_PHASE_TYPES = {
     PipelinePhaseType.tool_use,
     PipelinePhaseType.evaluation,
     PipelinePhaseType.guardrails,
-}
-
-
-# Nomi di modelli/brand: non tradotti, restano uguali in tutte le lingue.
-class TeacherModelOption(str, enum.Enum):
-    gpt_4o = "gpt-4o"
-    claude_opus = "claude-opus"
-    gemini_1_5_pro = "gemini-1-5-pro"
-    deepseek_v3 = "deepseek-v3"
-    mistral_large = "mistral-large"
-    kimi_k2 = "kimi-k2"
-
-
-TEACHER_MODEL_DISPLAY_NAME: dict[TeacherModelOption, str] = {
-    TeacherModelOption.gpt_4o: "GPT-4o",
-    TeacherModelOption.claude_opus: "Claude Opus",
-    TeacherModelOption.gemini_1_5_pro: "Gemini 1.5 Pro",
-    TeacherModelOption.deepseek_v3: "DeepSeek V3",
-    TeacherModelOption.mistral_large: "Mistral Large",
-    TeacherModelOption.kimi_k2: "Kimi K2",
 }
 
 

@@ -13,6 +13,7 @@
     2.  .\.venv\Scripts\Activate.ps1
         celery -A lib.tasks worker --pool=solo -Q default,local,cloud --loglevel=info
 """
+import asyncio
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 
@@ -85,6 +86,7 @@ from lib.student_models import (
     sync_student_models,
 )
 from lib.system_info import get_backend_info
+from lib.teacher import check_teacher_key
 from lib.tasks import reconcile_pending_work
 
 
@@ -317,6 +319,26 @@ async def api_create_pipeline(
         "budget": pipeline.budget,
         "updatedAt": pipeline.updatedAt,
     }
+
+"""
+    Request model for checking a teacher API key before creating a pipeline.
+"""
+class TeacherCheckRequest(BaseModel):
+    teacherModel: TeacherModelOption
+    teacherApiKey: str
+
+
+"""
+    Endpoint for checking that a teacher API key works, with a minimal call
+    to the provider (a few tokens). The key is not stored.
+    Requires the current user to be authenticated.
+"""
+@app.post("/api/teacher/check")
+async def api_check_teacher(payload: TeacherCheckRequest, user: User = Depends(get_current_user)):
+    if not payload.teacherApiKey.strip():
+        raise HTTPException(status_code=400, detail="Teacher API key is required")
+    return await asyncio.to_thread(check_teacher_key, payload.teacherModel, payload.teacherApiKey.strip())
+
 
 """
     Endpoint for retrieving the student models usable in a new pipeline,

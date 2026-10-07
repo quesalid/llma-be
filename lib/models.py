@@ -179,6 +179,10 @@ class MetricType(str, enum.Enum):
     # sistema completo (adapter + RAG) batte il modello base.
     answer_accuracy = "answer_accuracy"
     win_rate_vs_base_model = "win_rate_vs_base_model"
+    # Distillazione (lib.runners.distill): coppie generate dal teacher sul
+    # totale richiesto e spesa stimata del teacher.
+    synthetic_pairs = "synthetic_pairs"
+    teacher_cost = "teacher_cost"
 
 
 class ThresholdStatus(str, enum.Enum):
@@ -248,6 +252,11 @@ class JobErrorCode(str, enum.Enum):
     # Il modello student non si è potuto scaricare da Hugging Face (rete,
     # licenza non accettata, token senza accesso).
     model_download_failed = "model_download_failed"
+    # Il teacher (lib.teacher): chiave rifiutata o non decifrabile, provider
+    # che non risponde nemmeno dopo i tentativi, richiesta rifiutata dal modello.
+    teacher_auth_failed = "teacher_auth_failed"
+    teacher_unavailable = "teacher_unavailable"
+    teacher_refused = "teacher_refused"
     # Il run è partito ma non è arrivato in fondo.
     gpu_oom = "gpu_oom"
     runner_crashed = "runner_crashed"

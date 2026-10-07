@@ -159,6 +159,7 @@ class LocalGpuBackend(ExecutionBackend):
             artifacts=outputs.get("artifacts", []),
             model=outputs.get("model"),
             index=outputs.get("index"),
+            cost=outputs.get("cost"),
         )
 
 

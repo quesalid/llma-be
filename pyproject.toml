@@ -17,6 +17,8 @@ dependencies = [
     "psutil>=7.2",
     "nvidia-ml-py>=13.610",
     "huggingface_hub>=1.0",
+    "anthropic>=1.0",
+    "httpx>=0.28",
 ]
 
 [project.optional-dependencies]

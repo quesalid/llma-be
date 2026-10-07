@@ -26,6 +26,15 @@ _SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
 
 
 @dataclass
+class Chunk:
+    """Un frammento di documento, unità dell'indice RAG e dei brani dati al teacher."""
+
+    id: int
+    source: str
+    text: str
+
+
+@dataclass
 class Document:
     source: str  # nome del file (per i jsonl anche la riga), mostrato con i risultati
     text: str

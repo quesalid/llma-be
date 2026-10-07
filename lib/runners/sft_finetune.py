@@ -28,6 +28,7 @@
 import json
 import math
 import os
+from dataclasses import dataclass
 from pathlib import Path
 
 import torch
@@ -47,7 +48,7 @@ from lib.corpus_storage import get_corpus_storage
 from lib.models import JobErrorCode, MetricType, ThresholdStatus
 from lib.runners.context import RunContext
 from lib.runners.hf_download import download_model
-from lib.runners.sft_data import load_sft_dataset, training_files
+from lib.runners.sft_data import SftDataset, load_sft_dataset, training_files
 
 SEED = 42
 # Token per esempio: le conversazioni più lunghe vengono troncate.
@@ -62,10 +63,19 @@ CHECKPOINTS_PER_RUN = 10
 ATTENTION_MARKERS = ("attn", "attention")
 MLP_MARKERS = ("mlp", "feed_forward", "ffn")
 
-# Avanzamento complessivo: caricamento e valutazione iniziale occupano i
-# primi punti, l'addestramento la parte centrale.
+# Avanzamento all'interno dell'intervallo assegnato a train_sft (in
+# percentuale di quell'intervallo): caricamento e valutazione iniziale
+# occupano i primi punti, l'addestramento la parte centrale.
 PROGRESS_TRAIN_START = 10
 PROGRESS_TRAIN_END = 90
+
+
+@dataclass
+class SftResult:
+    start_loss: float
+    final_loss: float
+    # Riferimento all'adapter salvato, per PipelinePhase.outputModel.
+    model: dict
 
 
 def run(ctx: RunContext) -> None:
@@ -74,30 +84,55 @@ def run(ctx: RunContext) -> None:
     except torch.cuda.OutOfMemoryError as exc:
         raise RunRejected(
             JobErrorCode.gpu_oom,
-            f"Memoria GPU esaurita durante il fine-tuning ({exc}). Riduci LLMA_SFT_MAX_LENGTH o usa il cloud.",
+            f"Memoria GPU esaurita durante l'addestramento ({exc}). Riduci LLMA_SFT_MAX_LENGTH o usa il cloud.",
         ) from exc
 
 
 def _run(ctx: RunContext) -> None:
-    spec = ctx.spec
-    config = spec.config
-    set_seed(SEED)
+    ensure_training_device()
+    ctx.report_progress(1, "lettura degli esempi dal corpus")
+    corpus_files = training_files(get_corpus_storage().local_files(ctx.spec.pipeline_id))
+    dataset = load_sft_dataset(corpus_files, seed=SEED)
+    result = train_sft(ctx, dataset, ctx.spec.config, progress_start=2, progress_end=99)
+    ctx.set_outputs(metrics=sft_metrics(result.start_loss, result.final_loss), model=result.model)
 
+
+def ensure_training_device() -> bool:
+    """True se c'è CUDA. Senza GPU l'addestramento si rifiuta, salvo
+    LLMA_ALLOW_CPU_TRAINING=1 (solo per prove con modelli minuscoli)."""
     use_cuda = torch.cuda.is_available()
     if not use_cuda and os.environ.get("LLMA_ALLOW_CPU_TRAINING") != "1":
         raise RunRejected(
             JobErrorCode.no_gpu,
-            "CUDA non disponibile sul worker: il fine-tuning richiede una GPU NVIDIA con driver e torch CUDA.",
+            "CUDA non disponibile sul worker: l'addestramento richiede una GPU NVIDIA con driver e torch CUDA.",
         )
+    return use_cuda
 
-    ctx.report_progress(1, "lettura degli esempi dal corpus")
-    corpus_files = training_files(get_corpus_storage().local_files(spec.pipeline_id))
-    dataset = load_sft_dataset(corpus_files, seed=SEED)
 
-    ctx.report_progress(2, f"download di {spec.model.hf_repo}")
+def train_sft(
+    ctx: RunContext,
+    dataset: SftDataset,
+    config: dict,
+    *,
+    progress_start: float,
+    progress_end: float,
+    gradient_accumulation: int = GRADIENT_ACCUMULATION_STEPS,
+    seed: int = SEED,
+) -> SftResult:
+    """Addestra l'adapter LoRA dello student (nuovo, o ripreso dalla fase
+    precedente) sugli esempi di dataset e lo salva in run_dir/adapter.
+    L'avanzamento riportato va da progress_start a progress_end."""
+    spec = ctx.spec
+    set_seed(seed)
+    use_cuda = torch.cuda.is_available()
+
+    def progress(share: float, message: str) -> None:
+        ctx.report_progress(progress_start + (progress_end - progress_start) * share / 100, message)
+
+    progress(0, f"download di {spec.model.hf_repo}")
     model_dir = download_model(spec.model.hf_repo)
 
-    ctx.report_progress(4, f"caricamento di {spec.model.hf_repo}")
+    progress(2, f"caricamento di {spec.model.hf_repo}")
     tokenizer = AutoTokenizer.from_pretrained(model_dir)
     if tokenizer.chat_template is None:
         raise RunRejected(
@@ -119,7 +154,7 @@ def _run(ctx: RunContext) -> None:
     model = attach_adapter(model, spec.input_model, spec.model.hf_repo, config)
 
     epochs = float(config.get("epochs", 3))
-    steps_per_epoch = math.ceil(len(train_examples) / GRADIENT_ACCUMULATION_STEPS)
+    steps_per_epoch = math.ceil(len(train_examples) / gradient_accumulation)
     total_steps = max(1, math.ceil(steps_per_epoch * epochs))
     bf16 = use_cuda and torch.cuda.is_bf16_supported()
     trainer_dir = ctx.checkpoint_dir / "trainer"
@@ -129,7 +164,7 @@ def _run(ctx: RunContext) -> None:
         learning_rate=float(config.get("learning_rate", 1e-4)),
         per_device_train_batch_size=1,
         per_device_eval_batch_size=1,
-        gradient_accumulation_steps=GRADIENT_ACCUMULATION_STEPS,
+        gradient_accumulation_steps=gradient_accumulation,
         lr_scheduler_type="cosine",
         warmup_steps=0.03,  # < 1 = frazione dei passi totali (transformers 5)
         logging_steps=10,
@@ -144,7 +179,7 @@ def _run(ctx: RunContext) -> None:
         gradient_checkpointing_kwargs={"use_reentrant": False} if use_cuda else None,
         remove_unused_columns=False,
         disable_tqdm=True,
-        seed=SEED,
+        seed=seed,
         use_cpu=not use_cuda,
     )
     trainer = Trainer(
@@ -153,7 +188,7 @@ def _run(ctx: RunContext) -> None:
         train_dataset=train_examples,
         eval_dataset=eval_examples,
         data_collator=PaddingCollator(tokenizer.pad_token_id),
-        callbacks=[ProgressCallback(ctx)],
+        callbacks=[ProgressCallback(progress)],
     )
 
     # Loss del modello di partenza della fase sugli esempi di valutazione:
@@ -166,18 +201,18 @@ def _run(ctx: RunContext) -> None:
     if start_eval_path.exists():
         start_loss = json.loads(start_eval_path.read_text())["eval_loss"]
     else:
-        ctx.report_progress(5, "valutazione del modello di partenza")
+        progress(5, "valutazione del modello di partenza")
         start_loss = trainer.evaluate()["eval_loss"]
         start_eval_path.write_text(json.dumps({"eval_loss": start_loss}))
 
     last_checkpoint = get_last_checkpoint(str(trainer_dir)) if trainer_dir.is_dir() else None
-    ctx.report_progress(PROGRESS_TRAIN_START, "ripresa dall'ultimo checkpoint" if last_checkpoint else "addestramento")
+    progress(PROGRESS_TRAIN_START, "ripresa dall'ultimo checkpoint" if last_checkpoint else "addestramento")
     trainer.train(resume_from_checkpoint=last_checkpoint)
 
-    ctx.report_progress(PROGRESS_TRAIN_END, "valutazione del modello addestrato")
+    progress(PROGRESS_TRAIN_END, "valutazione del modello addestrato")
     final_loss = trainer.evaluate()["eval_loss"]
 
-    ctx.report_progress(95, "salvataggio dell'adapter")
+    progress(95, "salvataggio dell'adapter")
     adapter_dir = ctx.run_dir / "adapter"
     # Il modello è stato caricato dalla cache locale di HF: senza questo,
     # adapter_config.json indicherebbe come base quel percorso, valido solo
@@ -186,8 +221,9 @@ def _run(ctx: RunContext) -> None:
     model.save_pretrained(adapter_dir)
     tokenizer.save_pretrained(adapter_dir)
 
-    ctx.set_outputs(
-        metrics=sft_metrics(start_loss, final_loss),
+    return SftResult(
+        start_loss=start_loss,
+        final_loss=final_loss,
         model={
             "kind": "lora_adapter",
             "path": str(adapter_dir.resolve()),
@@ -376,13 +412,15 @@ class PaddingCollator:
 
 
 class ProgressCallback(TrainerCallback):
-    def __init__(self, ctx: RunContext):
-        self.ctx = ctx
+    """progress(quota 0-100 dell'intervallo di train_sft, messaggio)."""
+
+    def __init__(self, progress):
+        self.progress = progress
 
     def on_step_end(self, args, state, control, **kwargs):
         if state.max_steps:
             share = state.global_step / state.max_steps
-            self.ctx.report_progress(
+            self.progress(
                 PROGRESS_TRAIN_START + (PROGRESS_TRAIN_END - PROGRESS_TRAIN_START) * share,
                 f"addestramento: passo {state.global_step}/{state.max_steps}",
             )

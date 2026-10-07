@@ -14,7 +14,7 @@
 """
 import json
 import os
-from dataclasses import asdict, dataclass
+from dataclasses import asdict
 from pathlib import Path
 
 import numpy as np
@@ -22,6 +22,7 @@ import torch
 from transformers import AutoModel, AutoModelForSequenceClassification, AutoTokenizer
 
 from lib.runners.hf_download import download_model
+from lib.runners.rag_documents import Chunk  # noqa: F401  (riesportato)
 
 # Multilingue (italiano compreso) e abbastanza piccoli da girare anche su CPU.
 DEFAULT_EMBEDDING_MODEL = "intfloat/multilingual-e5-small"
@@ -98,13 +99,6 @@ class Reranker:
             logits = self.model(**batch).logits
         # Modelli a un'uscita (punteggio di pertinenza) o a due (non/pertinente).
         return (logits[:, -1] if logits.shape[-1] > 1 else logits[:, 0]).float().cpu().tolist()
-
-
-@dataclass
-class Chunk:
-    id: int
-    source: str
-    text: str
 
 
 class VectorIndex:

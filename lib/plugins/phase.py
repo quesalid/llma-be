@@ -47,6 +47,8 @@ class PhasePlugin(Plugin):
         phase.completedAt = datetime.now(timezone.utc)
         phase.outputModel = outputs.model
         phase.outputIndex = outputs.index
+        if outputs.cost is not None:
+            phase.cloudCostIncurred = round(outputs.cost, 2)
         if self._has_gate:
             phase.status = PipelinePhaseStatus.gate_passed
             phase.metrics = outputs.metrics

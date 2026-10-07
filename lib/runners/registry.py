@@ -9,6 +9,7 @@ from lib.models import JobErrorCode, PipelinePhaseType
 # locale. Le fasi senza voce non sono eseguibili sulla GPU locale:
 # LocalGpuBackend.submit fallisce subito invece di lanciare un processo.
 RUNNER_MODULES: dict[PipelinePhaseType, str] = {
+    PipelinePhaseType.distillation: "lib.runners.distill",
     PipelinePhaseType.fine_tuning: "lib.runners.sft_finetune",
     PipelinePhaseType.rag: "lib.runners.rag_build",
     PipelinePhaseType.evaluation: "lib.runners.evaluate",

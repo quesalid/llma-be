@@ -89,6 +89,7 @@ class Plugin(ABC):
             deployment_format=phase.deploymentFormat,
             input_model=input_model,
             input_index=input_index,
+            teacher=_teacher_spec(pipeline),
         )
 
     @abstractmethod
@@ -125,3 +126,18 @@ class Plugin(ABC):
         # "Quando supportato": None è uno stato valido (nessun plugin lo
         # supporta ancora), non un errore.
         return None
+
+
+def _teacher_spec(pipeline: Pipeline) -> dict | None:
+    """Il teacher della pipeline per la RunSpec, con la chiave ancora cifrata."""
+    from lib.teacher import teacher_option_for
+
+    option = teacher_option_for(pipeline.teacherModel)
+    if option is None or not pipeline.teacherApiKeyEncrypted:
+        return None
+    return {
+        "option": option.value,
+        "apiKeyEncrypted": pipeline.teacherApiKeyEncrypted,
+        # Tetto di spesa per le chiamate al teacher (es. distillazione).
+        "budgetEur": pipeline.budget,
+    }
