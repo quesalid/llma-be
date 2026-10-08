@@ -6,12 +6,15 @@
     - Parametri della fase: num_synthetic_prompts (coppie da generare),
       teacher_temperature, learning_rate, epochs, batch_size ("auto" o il
       numero di esempi per aggiornamento dei pesi), seed ("random" o un numero).
+    - Astensione: in più il teacher scrive domande senza risposta nei
+      documenti (abstention_ratio, predefinito il 20% delle coppie), che lo
+      student impara a declinare (lib.runners.abstention); 0 le esclude.
     - Budget: il teacher si ferma quando la spesa stimata raggiunge il budget
       della pipeline; se le coppie bastano si addestra comunque su quelle.
     - Risultato: l'adapter (PipelinePhase.outputModel), da cui il fine-tuning
       sui casi reali riparte; le coppie generate in run_dir/synthetic.jsonl.
     - Metriche provvisorie: coppie generate, costo del teacher, loss e
-      perplexity. Quelle della specifica (compressione, perdita di
+      perplexity (gli esempi di astensione sono nel log). Quelle della specifica (compressione, perdita di
       accuratezza e latenza rispetto al teacher) richiedono un confronto
       diretto con il teacher, non ancora disponibile.
 """
@@ -24,6 +27,7 @@ from transformers import AutoTokenizer
 from lib.backends.errors import RunRejected
 from lib.corpus_storage import get_corpus_storage
 from lib.models import JobErrorCode, MetricType, ThresholdStatus
+from lib.runners.abstention import generate_abstention_examples, read_questions
 from lib.runners.context import RunContext
 from lib.runners.distill_data import (
     adopt_previous_attempt,
@@ -32,6 +36,7 @@ from lib.runners.distill_data import (
     training_pairs,
 )
 from lib.runners.hf_download import download_model
+from lib.runners.judge import Judge
 from lib.runners.rag_build import build_chunks
 from lib.runners.rag_documents import TEXT_SUFFIXES, extract_documents
 from lib.runners.sft_data import MIN_EXAMPLES, load_sft_dataset
@@ -44,6 +49,8 @@ CHUNK_TOKENS = 400
 CHUNK_OVERLAP = 40
 SOURCE_SUFFIXES = {".pdf", *TEXT_SUFFIXES}
 SYNTHETIC_FILE = "synthetic.jsonl"
+ABSTENTION_FILE = "abstention.jsonl"
+ABSTENTION_RATIO = 0.2
 # Relativo alla cartella del run, come cerca adopt_previous_attempt nei tentativi precedenti.
 STATE_FILE = "checkpoints/generation_state.json"
 # Generazione e addestramento si dividono la barra di avanzamento.
@@ -105,11 +112,9 @@ def _run(ctx: RunContext) -> None:
             2 + (GENERATION_PROGRESS_END - 2) * done / total, f"generazione con il teacher: {done}/{total} coppie"
         ),
     )
-    cost = teacher.usage.cost_eur(teacher.option)
     print(
         f"Generate {generation.pairs} coppie da {generation.chunks_used} brani "
-        f"(risposte illeggibili: {generation.unparsable_replies}); teacher: {teacher.usage.requests} richieste, "
-        f"{teacher.usage.input_tokens}+{teacher.usage.output_tokens} token, circa {cost:.2f} €",
+        f"(risposte illeggibili: {generation.unparsable_replies})",
         flush=True,
     )
     if generation.pairs < MIN_EXAMPLES:
@@ -119,7 +124,26 @@ def _run(ctx: RunContext) -> None:
             f"Il teacher ha generato solo {generation.pairs} coppie ({reason}): ne servono almeno {MIN_EXAMPLES}.",
         )
 
-    dataset = load_sft_dataset([training_pairs(synthetic_path, target)], seed=_seed(ctx, config))
+    training_files = [training_pairs(synthetic_path, target)]
+    abstention_count = round(float(config.get("abstention_ratio", ABSTENTION_RATIO)) * min(generation.pairs, target))
+    if abstention_count > 0:
+        ctx.report_progress(GENERATION_PROGRESS_END, "domande senza risposta per l'astensione")
+        examples = _pairs(training_files[0])
+        random.Random(_seed(ctx, config)).shuffle(examples)
+        written, discarded = generate_abstention_examples(
+            Judge(teacher, budget), examples, chunks, abstention_count, ctx.run_dir / ABSTENTION_FILE
+        )
+        print(f"Esempi di astensione: {written} (scartati {discarded}, il corpus rispondeva)", flush=True)
+        if written:
+            training_files.append(ctx.run_dir / ABSTENTION_FILE)
+    cost = teacher.usage.cost_eur(teacher.option)
+    print(
+        f"Teacher: {teacher.usage.requests} richieste, {teacher.usage.input_tokens}+{teacher.usage.output_tokens} "
+        f"token, circa {cost:.2f} €",
+        flush=True,
+    )
+
+    dataset = load_sft_dataset(training_files, seed=_seed(ctx, config))
     result = train_sft(
         ctx,
         dataset,
@@ -129,6 +153,8 @@ def _run(ctx: RunContext) -> None:
         gradient_accumulation=_gradient_accumulation(config),
         seed=_seed(ctx, config),
     )
+    if ctx.run_dir / ABSTENTION_FILE in training_files:
+        result.model["abstentionQuestions"] += read_questions(ctx.run_dir / ABSTENTION_FILE)
     ctx.set_outputs(
         metrics=[
             pairs_metric(generation.pairs, target, generation.stopped_by_budget),
@@ -138,6 +164,15 @@ def _run(ctx: RunContext) -> None:
         model=result.model,
         cost=cost,
     )
+
+
+def _pairs(path) -> list[tuple[str, str]]:
+    pairs = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line.strip():
+            messages = json.loads(line)["messages"]
+            pairs.append((messages[0]["content"], messages[1]["content"]))
+    return pairs
 
 
 def _gradient_accumulation(config: dict) -> int:

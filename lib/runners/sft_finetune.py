@@ -13,6 +13,9 @@
       continua ad addestrarlo; altrimenti se ne crea uno nuovo. In un adapter
       ripreso rank, alpha e layer sono quelli con cui è nato: i valori della
       configurazione di questa fase per quei parametri vengono ignorati.
+    - Astensione: gli esempi di domande senza risposta delle fasi precedenti
+      (input_model["abstentionQuestions"], lib.runners.abstention) si
+      aggiungono agli esempi del corpus.
     - Pausa/ripresa: il Trainer salva checkpoint periodici in
       checkpoint_dir/trainer e alla ripresa riparte dall'ultimo.
     - Risultato: l'adapter in run_dir/adapter (PipelinePhase.outputModel, da
@@ -48,6 +51,7 @@ from lib.corpus_storage import get_corpus_storage
 from lib.models import JobErrorCode, MetricType, ThresholdStatus
 from lib.runners.context import RunContext
 from lib.runners.hf_download import download_model
+from lib.runners.abstention import write_abstention_examples
 from lib.runners.sft_data import SftDataset, load_sft_dataset, training_files
 
 SEED = 42
@@ -92,6 +96,12 @@ def _run(ctx: RunContext) -> None:
     ensure_training_device()
     ctx.report_progress(1, "lettura degli esempi dal corpus")
     corpus_files = training_files(get_corpus_storage().local_files(ctx.spec.pipeline_id))
+    # Gli esempi di astensione delle fasi precedenti si ripassano: addestrando
+    # solo su domande con risposta il modello disimparerebbe ad astenersi.
+    inherited = (ctx.spec.input_model or {}).get("abstentionQuestions", [])
+    if inherited:
+        corpus_files.append(write_abstention_examples(inherited, ctx.run_dir / "abstention.jsonl"))
+        print(f"Esempi di astensione ereditati: {len(inherited)}", flush=True)
     dataset = load_sft_dataset(corpus_files, seed=SEED)
     result = train_sft(ctx, dataset, ctx.spec.config, progress_start=2, progress_end=99)
     ctx.set_outputs(metrics=sft_metrics(result.start_loss, result.final_loss), model=result.model)
@@ -229,6 +239,9 @@ def train_sft(
             "path": str(adapter_dir.resolve()),
             "baseModel": spec.model.hf_repo,
             "jobId": spec.job_id,
+            # Le domande di astensione viste in addestramento lungo tutta la
+            # catena: la valutazione non deve misurare l'astensione su quelle.
+            "abstentionQuestions": list((spec.input_model or {}).get("abstentionQuestions", [])),
         },
     )
 

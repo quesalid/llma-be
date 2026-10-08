@@ -34,6 +34,7 @@ from transformers import AutoModelForCausalLM, AutoTokenizer
 from lib.backends.errors import RunRejected
 from lib.corpus_storage import get_corpus_storage
 from lib.models import JobErrorCode, MetricType, ThresholdStatus
+from lib.runners.abstention import same_question
 from lib.runners.answer_scoring import answer_score, expected_calibration_error, is_correct, win_rate
 from lib.runners.context import RunContext
 from lib.runners.hf_download import download_model
@@ -97,6 +98,10 @@ def _run(ctx: RunContext) -> None:
     items, source = load_benchmark(get_corpus_storage().local_files(spec.pipeline_id))
     answerable = [item for item in items if item.expected is not None][: int(config.get("benchmark_size", 150))]
     unanswerable = [item for item in items if item.expected is None]
+    seen = (spec.input_model or {}).get("abstentionQuestions", [])
+    for item in unanswerable:
+        if any(same_question(item.question, s) for s in seen):
+            print(f"Attenzione: domanda senza risposta del benchmark già vista in addestramento: {item.question}", flush=True)
     print(f"Benchmark: {len(answerable)} domande con risposta, {len(unanswerable)} senza, da {source}", flush=True)
 
     judge = None
@@ -130,7 +135,7 @@ def _run(ctx: RunContext) -> None:
     if judge is not None and not unanswerable:
         ctx.report_progress(7, "domande senza risposta per l'astensione")
         count = int(config.get("abstention_questions", min(20, max(5, len(answerable) // 4))))
-        unanswerable = generate_unanswerable(judge, answerable, count, retrieve)
+        unanswerable = generate_unanswerable(judge, answerable, count, retrieve, seen)
 
     def base_model():
         # Il modello base: senza adapter e senza contesto, com'era prima della pipeline.
@@ -152,6 +157,7 @@ def _run(ctx: RunContext) -> None:
             "retrieved": len(passages or []),
             "abstained": grade.abstained if grade else None,
             "faithful": grade.faithful if grade else None,
+            "judgeReason": grade.reason if grade else None,
         }
         if item.expected is None:
             result["correct"] = grade.correct if grade else None
@@ -204,12 +210,18 @@ def _run(ctx: RunContext) -> None:
     )
 
 
-def generate_unanswerable(judge: Judge, answerable: list[BenchmarkItem], count: int, retrieve) -> list[BenchmarkItem]:
+def generate_unanswerable(
+    judge: Judge, answerable: list[BenchmarkItem], count: int, retrieve, seen: list[str]
+) -> list[BenchmarkItem]:
     """Domande senza risposta generate dal teacher, scartando quelle a cui i
-    brani recuperati rispondono comunque (il teacher non vede tutto il corpus)."""
-    candidates = judge.unanswerable_questions([(i.question, i.expected) for i in answerable], count)
+    brani recuperati rispondono comunque (il teacher non vede tutto il corpus)
+    e quelle già usate per insegnare l'astensione (seen)."""
+    candidates = judge.unanswerable_questions([(i.question, i.expected) for i in answerable], count, avoid=seen)
     kept = []
     for question in candidates:
+        if any(same_question(question, s) for s in seen):
+            print(f"Scartata (già vista in addestramento): {question}", flush=True)
+            continue
         passages = retrieve(question)
         if passages is not None and judge.answerable(question, passages) is not False:
             print(f"Scartata (il corpus risponde o verifica non riuscita): {question}", flush=True)

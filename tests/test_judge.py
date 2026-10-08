@@ -26,7 +26,7 @@ def reply(**verdict) -> str:
 
 
 def test_grade_reads_correctness_faithfulness_and_abstention():
-    teacher = FakeTeacher([reply(astensione=False, corretta=True, fedele=False)])
+    teacher = FakeTeacher([reply(si_astiene=False, corretta=True, fedele=False)])
 
     grade = Judge(teacher).grade("Interno IT?", "È il 107, dice Elena.", "107", ["Interno IT: 107"])
 
@@ -36,7 +36,7 @@ def test_grade_reads_correctness_faithfulness_and_abstention():
 
 
 def test_without_expected_answer_only_abstaining_is_correct():
-    teacher = FakeTeacher([reply(astensione=True), reply(astensione=False)])
+    teacher = FakeTeacher([reply(si_astiene=True), reply(si_astiene=False)])
     judge = Judge(teacher)
 
     assert judge.grade("Interno marketing?", "Non dispongo di questa informazione.", None, None).correct is True
@@ -79,7 +79,7 @@ def test_unreadable_replies_are_skipped_and_counted():
 
 def test_judge_stops_at_the_budget():
     # Mistral Large: 1M token in ingresso costano qualche euro, ben oltre 0,01 €.
-    teacher = FakeTeacher([reply(astensione=False, corretta=True)] * 3, tokens_per_call=1_000_000)
+    teacher = FakeTeacher([reply(si_astiene=False, corretta=True)] * 3, tokens_per_call=1_000_000)
     judge = Judge(teacher, budget_eur=0.01)
 
     assert judge.grade("D", "R", "R", None) is not None

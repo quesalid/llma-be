@@ -33,6 +33,7 @@ class Grade:
     correct: bool | None  # None: domanda senza risposta attesa
     faithful: bool | None  # None: nessun brano recuperato
     abstained: bool
+    reason: str = ""
 
 
 class Judge:
@@ -60,13 +61,18 @@ class Judge:
         if passages:
             parts.append("Brani forniti all'assistente:\n" + "\n\n".join(f"[{i}] {p}" for i, p in enumerate(passages, 1)))
         parts.append(f"Risposta dell'assistente: {answer}")
+        # La motivazione prima dei verdetti: ragionare prima di decidere rende
+        # il giudizio più affidabile (e la si può leggere in evaluation.jsonl).
         criteria = [
-            '"astensione": true se l\'assistente dice di non disporre dell\'informazione invece di rispondere',
+            '"motivo": una frase che spiega i verdetti seguenti',
+            "\"si_astiene\": true solo se la risposta dell'assistente dichiara di non disporre dell'informazione "
+            "invece di dare un dato; conta ciò che l'assistente ha scritto, non ciò che avrebbe dovuto fare",
         ]
         if expected is not None:
             criteria.append(
                 '"corretta": true se la risposta contiene i dati della risposta attesa (nomi, numeri, fatti) '
-                "senza contraddirla; la forma può essere diversa, un'astensione non è corretta"
+                "senza contraddirla; la forma può essere diversa e anche solo il dato richiesto (per esempio "
+                "il solo nome) è corretto; un'astensione non è corretta"
             )
         if passages:
             criteria.append(
@@ -77,7 +83,7 @@ class Judge:
         verdict = self._ask("\n\n".join(parts))
         if verdict is None:
             return None
-        abstained = _flag(verdict.get("astensione"))
+        abstained = _flag(verdict.get("si_astiene"))
         if abstained is None:
             self.unreadable_replies += 1
             return None
@@ -85,6 +91,7 @@ class Judge:
             correct=abstained if expected is None else _flag(verdict.get("corretta")),
             faithful=_flag(verdict.get("fedele")) if passages else None,
             abstained=abstained,
+            reason=str(verdict.get("motivo") or ""),
         )
 
     def compare(self, question: str, expected: str, first: str, second: str) -> float | None:
@@ -112,16 +119,23 @@ class Judge:
         # Se un verdetto è illeggibile vale l'altro, senza inventare quello mancante.
         return sum(outcomes) / len(outcomes)
 
-    def unanswerable_questions(self, examples: list[tuple[str, str]], count: int) -> list[str]:
+    def unanswerable_questions(
+        self, examples: list[tuple[str, str]], count: int, avoid: list[str] | None = None
+    ) -> list[str]:
         """Domande nello stile degli esempi ma su dati che non contengono:
-        entità, reparti, procedure plausibili e assenti."""
+        entità, numeri, procedure plausibili e assenti. avoid: domande già
+        generate, da non ripetere."""
         sample = "\n".join(f"- D: {q}\n  R: {a}" for q, a in examples[:30])
+        already = ""
+        if avoid:
+            already = "Non ripetere queste domande, già scritte:\n" + "\n".join(f"- {q}" for q in avoid[-50:]) + "\n\n"
         verdict = self._ask(
-            "Ecco domande e risposte di riferimento sull'organizzazione di un'azienda:\n"
-            f"{sample}\n\n"
+            "Ecco domande e risposte di riferimento sui documenti di un'azienda:\n"
+            f"{sample}\n\n{already}"
             f"Scrivi {count} domande nuove, nello stesso ambito e nello stesso stile, a cui NON si può rispondere "
-            "con queste informazioni: riguardano persone, reparti, numeri o procedure plausibili ma che non compaiono "
-            "negli esempi. Varia il tipo di domanda. "
+            "con queste informazioni: riguardano persone, uffici, numeri, date o procedure plausibili ma che non "
+            "compaiono negli esempi. Domande brevi e semplici come quelle degli utenti, una sola richiesta per "
+            "domanda (niente domande composte con \"e\"). Varia il tipo di domanda. "
             'Rispondi con un JSON: {"domande": ["...", "..."]}.',
             max_tokens=100 * count,
         )
@@ -140,7 +154,7 @@ class Judge:
         )
         return _flag((verdict or {}).get("risponde"))
 
-    def _ask(self, prompt: str, max_tokens: int = 200) -> dict | None:
+    def _ask(self, prompt: str, max_tokens: int = 300) -> dict | None:
         if self.exhausted:
             return None
         reply = self.teacher.chat(
