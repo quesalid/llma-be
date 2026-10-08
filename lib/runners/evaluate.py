@@ -7,18 +7,24 @@
     - Benchmark: i file .jsonl del corpus con "benchmark" nel nome (esclusi
       dal fine-tuning e dall'indice RAG, vedi lib.runners.sft_data); se non
       ce ne sono, gli esempi che il fine-tuning tiene da parte per valutarsi.
-      Al massimo benchmark_size domande.
+      Al massimo benchmark_size domande con risposta. Le righe con
+      "unanswerable": true sono domande senza risposta nel corpus, per
+      misurare l'astensione; se non ce ne sono, le genera il teacher.
     - Punteggio sui dati della risposta attesa (numeri, nomi, parole che la
-      domanda non contiene già: lib.runners.answer_scoring), senza giudice LLM.
+      domanda non contiene già: lib.runners.answer_scoring) e, se la pipeline
+      ha un teacher, il suo giudizio (lib.runners.judge), che prevale.
     - Metriche: accuratezza (con quella del modello base), win rate rispetto
       al modello base, errore di calibrazione (ECE) del sistema, ricavato
-      dalle probabilità dei token generati.
+      dalle probabilità dei token generati; con il giudice anche win rate
+      rispetto allo stesso adapter senza RAG, fedeltà ai brani recuperati,
+      astensione corretta e costo del giudice.
     - Dettaglio domanda per domanda in run_dir/evaluation.jsonl.
 """
 import json
 import math
 import os
 from contextlib import nullcontext
+from dataclasses import dataclass
 from pathlib import Path
 
 import torch
@@ -31,8 +37,10 @@ from lib.models import JobErrorCode, MetricType, ThresholdStatus
 from lib.runners.answer_scoring import answer_score, expected_calibration_error, is_correct, win_rate
 from lib.runners.context import RunContext
 from lib.runners.hf_download import download_model
+from lib.runners.judge import Judge
 from lib.runners.rag_index import Retriever, VectorIndex
-from lib.runners.sft_data import is_benchmark_file, load_conversations, load_sft_dataset, training_files
+from lib.runners.sft_data import conversation_from_record, is_benchmark_file, load_sft_dataset, training_files
+from lib.teacher import teacher_budget_eur, teacher_client_from_spec
 
 SEED = 42
 MAX_NEW_TOKENS = 128
@@ -43,11 +51,29 @@ MAX_NEW_TOKENS = 128
 # l'accuratezza: aiutano a capire quale parte del contesto è la risposta.
 CONTEXT_INSTRUCTION = (
     "Rispondi direttamente alla domanda con una frase breve e precisa, senza ripeterla e senza etichette "
-    'come "Risposta:". Usa le informazioni seguenti se sono pertinenti alla domanda; se non lo sono, ignorale.'
+    'come "Risposta:". Usa le informazioni seguenti se sono pertinenti alla domanda; se non lo sono, ignorale. '
+    "Se le informazioni non contengono la risposta, di' che non disponi di questa informazione, senza inventarla."
 )
+NO_CONTEXT = "(Nessuna informazione pertinente trovata.)"
 WIN_RATE_TARGET = 0.6
 CALIBRATION_TARGET = 0.10
 CALIBRATION_LIMIT = 0.20
+FAITHFULNESS_TARGET = 0.9
+FAITHFULNESS_LIMIT = 0.8
+ABSTENTION_TARGET = 0.9
+ABSTENTION_LIMIT = 0.7
+FALSE_ABSTENTION_TARGET = 0.1
+FALSE_ABSTENTION_LIMIT = 0.2
+
+
+@dataclass
+class BenchmarkItem:
+    messages: list[dict]  # la conversazione fino all'ultima domanda dell'utente
+    expected: str | None  # None: domanda senza risposta nel corpus
+
+    @property
+    def question(self) -> str:
+        return self.messages[-1]["content"]
 
 
 def run(ctx: RunContext) -> None:
@@ -68,9 +94,17 @@ def _run(ctx: RunContext) -> None:
         )
 
     ctx.report_progress(1, "lettura del benchmark")
-    benchmark, source = load_benchmark(get_corpus_storage().local_files(spec.pipeline_id))
-    benchmark = benchmark[: int(config.get("benchmark_size", 150))]
-    print(f"Benchmark: {len(benchmark)} domande da {source}", flush=True)
+    items, source = load_benchmark(get_corpus_storage().local_files(spec.pipeline_id))
+    answerable = [item for item in items if item.expected is not None][: int(config.get("benchmark_size", 150))]
+    unanswerable = [item for item in items if item.expected is None]
+    print(f"Benchmark: {len(answerable)} domande con risposta, {len(unanswerable)} senza, da {source}", flush=True)
+
+    judge = None
+    if spec.teacher is not None:
+        judge = Judge(teacher_client_from_spec(spec.teacher), teacher_budget_eur(spec.teacher))
+        print(f"Giudice: {judge.teacher.model}", flush=True)
+    else:
+        print("Nessun teacher: niente giudice, quindi niente fedeltà, astensione e win rate senza RAG", flush=True)
 
     ctx.report_progress(3, f"caricamento di {spec.model.hf_repo}")
     model_dir = download_model(spec.model.hf_repo)
@@ -88,62 +122,150 @@ def _run(ctx: RunContext) -> None:
         ctx.report_progress(6, "caricamento dell'indice RAG")
         retriever = Retriever(VectorIndex.load(Path(spec.input_index["path"])))
 
-    results = []
-    for number, (messages, expected) in enumerate(benchmark, start=1):
-        ctx.report_progress(8 + 88 * (number - 1) / len(benchmark), f"domanda {number}/{len(benchmark)}")
-        question = messages[-1]["content"]
-        passages = []
-        if retriever is not None:
-            passages = [retriever.index.chunks[i].text for i, _ in retriever.retrieve(question, retriever.index.manifest["topK"])]
-        system_answer, confidence = generate(model, tokenizer, with_context(messages, passages))
+    def retrieve(question: str) -> list[str] | None:
+        if retriever is None:
+            return None
+        return [retriever.index.chunks[i].text for i, _ in retriever.retrieve(question, retriever.index.manifest["topK"])]
+
+    if judge is not None and not unanswerable:
+        ctx.report_progress(7, "domande senza risposta per l'astensione")
+        count = int(config.get("abstention_questions", min(20, max(5, len(answerable) // 4))))
+        unanswerable = generate_unanswerable(judge, answerable, count, retrieve)
+
+    def base_model():
         # Il modello base: senza adapter e senza contesto, com'era prima della pipeline.
-        with model.disable_adapter() if adapter is not None else nullcontext():
-            base_answer, _ = generate(model, tokenizer, messages)
-        results.append(
+        return model.disable_adapter() if adapter is not None else nullcontext()
+
+    results = []
+    total = len(answerable) + len(unanswerable)
+    for number, item in enumerate([*answerable, *unanswerable], start=1):
+        ctx.report_progress(8 + 88 * (number - 1) / total, f"domanda {number}/{total}")
+        passages = retrieve(item.question)
+        answer, confidence = generate(model, tokenizer, with_context(item.messages, passages))
+        grade = judge.grade(item.question, answer, item.expected, passages) if judge else None
+        result = {
+            "question": item.question,
+            "expected": item.expected,
+            "unanswerable": item.expected is None,
+            "answer": answer,
+            "confidence": confidence,
+            "retrieved": len(passages or []),
+            "abstained": grade.abstained if grade else None,
+            "faithful": grade.faithful if grade else None,
+        }
+        if item.expected is None:
+            result["correct"] = grade.correct if grade else None
+            results.append(result)
+            continue
+
+        with base_model():
+            base_answer, _ = generate(model, tokenizer, item.messages)
+        base_grade = judge.grade(item.question, base_answer, item.expected, None) if judge else None
+        # Lo stesso adapter senza contesto recuperato: quanto aggiunge il RAG.
+        no_rag_answer = None
+        if retriever is not None:
+            no_rag_answer = generate(model, tokenizer, item.messages)[0] if adapter is not None else base_answer
+        token_correct = is_correct(answer, item.expected, item.question)
+        base_token_correct = is_correct(base_answer, item.expected, item.question)
+        result.update(
             {
-                "question": question,
-                "expected": expected,
-                "answer": system_answer,
                 "baseAnswer": base_answer,
-                "score": answer_score(system_answer, expected, question),
-                "baseScore": answer_score(base_answer, expected, question),
-                "correct": is_correct(system_answer, expected, question),
-                "baseCorrect": is_correct(base_answer, expected, question),
-                "confidence": confidence,
-                "retrieved": len(passages),
+                "noRagAnswer": no_rag_answer,
+                "score": answer_score(answer, item.expected, item.question),
+                "baseScore": answer_score(base_answer, item.expected, item.question),
+                "tokenCorrect": token_correct,
+                "correct": grade.correct if grade and grade.correct is not None else token_correct,
+                "baseCorrect": base_grade.correct if base_grade and base_grade.correct is not None else base_token_correct,
+                "winVsNoRag": (
+                    judge.compare(item.question, item.expected, answer, no_rag_answer)
+                    if judge and no_rag_answer is not None
+                    else None
+                ),
             }
         )
+        results.append(result)
 
     with open(ctx.run_dir / "evaluation.jsonl", "w", encoding="utf-8") as file:
         for result in results:
             file.write(json.dumps(result, ensure_ascii=False) + "\n")
-    ctx.set_outputs(metrics=evaluation_metrics(results, float(config.get("min_improvement_over_baseline_pct", 10))))
+    judge_cost = None
+    if judge is not None:
+        judge_cost = judge.spent_eur
+        usage = judge.teacher.usage
+        print(
+            f"Giudice: {usage.requests} richieste, {usage.input_tokens}+{usage.output_tokens} token, "
+            f"circa {judge_cost:.2f} €, risposte illeggibili {judge.unreadable_replies}"
+            + (" (budget esaurito: parte delle domande senza giudizio)" if judge.exhausted else ""),
+            flush=True,
+        )
+    ctx.set_outputs(
+        metrics=evaluation_metrics(results, float(config.get("min_improvement_over_baseline_pct", 10)), judge_cost),
+        cost=judge_cost,
+    )
 
 
-def load_benchmark(corpus_files: list[Path]) -> tuple[list[tuple[list[dict], str]], str]:
-    """(domande, provenienza). Una domanda = (conversazione fino all'ultima
-    domanda dell'utente, risposta attesa)."""
+def generate_unanswerable(judge: Judge, answerable: list[BenchmarkItem], count: int, retrieve) -> list[BenchmarkItem]:
+    """Domande senza risposta generate dal teacher, scartando quelle a cui i
+    brani recuperati rispondono comunque (il teacher non vede tutto il corpus)."""
+    candidates = judge.unanswerable_questions([(i.question, i.expected) for i in answerable], count)
+    kept = []
+    for question in candidates:
+        passages = retrieve(question)
+        if passages is not None and judge.answerable(question, passages) is not False:
+            print(f"Scartata (il corpus risponde o verifica non riuscita): {question}", flush=True)
+            continue
+        kept.append(BenchmarkItem([{"role": "user", "content": question}], None))
+    print(f"Domande senza risposta generate dal teacher: {len(kept)} su {len(candidates)}", flush=True)
+    return kept
+
+
+def load_benchmark(corpus_files: list[Path]) -> tuple[list[BenchmarkItem], str]:
+    """(domande, provenienza)."""
     benchmark_files = [p for p in corpus_files if is_benchmark_file(p)]
-    if benchmark_files:
-        conversations, _ = load_conversations(benchmark_files)
-        source = ", ".join(p.name for p in benchmark_files)
-    else:
-        conversations = load_sft_dataset(training_files(corpus_files), seed=SEED).eval
-        source = "esempi tenuti da parte dal fine-tuning (nessun file benchmark nel corpus)"
     items = []
-    for conversation in conversations:
-        last_answer = max(i for i, m in enumerate(conversation) if m["role"] == "assistant")
-        items.append((conversation[:last_answer], conversation[last_answer]["content"]))
-    if not items:
+    if benchmark_files:
+        source = ", ".join(p.name for p in benchmark_files)
+        for path in benchmark_files:
+            for line in path.read_text(encoding="utf-8").splitlines():
+                item = _benchmark_item(line)
+                if item is not None:
+                    items.append(item)
+    else:
+        source = "esempi tenuti da parte dal fine-tuning (nessun file benchmark nel corpus)"
+        items = [_split(conversation) for conversation in load_sft_dataset(training_files(corpus_files), seed=SEED).eval]
+    if not any(item.expected is not None for item in items):
         raise RunRejected(JobErrorCode.missing_training_data, f"Il benchmark non contiene domande valide ({source}).")
     return items, source
 
 
-def with_context(messages: list[dict], passages: list[str]) -> list[dict]:
-    """La conversazione con i frammenti recuperati in un messaggio di sistema."""
-    if not passages:
+def _benchmark_item(line: str) -> BenchmarkItem | None:
+    try:
+        record = json.loads(line)
+    except json.JSONDecodeError:
+        return None
+    if isinstance(record, dict) and record.get("unanswerable") is True:
+        # Basta la domanda; un'eventuale risposta modello (l'astensione) si ignora.
+        messages = [m for m in record.get("messages") or [] if isinstance(m, dict)]
+        last_question = max((i for i, m in enumerate(messages) if m.get("role") == "user"), default=None)
+        if last_question is None or not str(messages[last_question].get("content", "")).strip():
+            return None
+        return BenchmarkItem(messages[: last_question + 1], None)
+    conversation = conversation_from_record(record)
+    return _split(conversation) if conversation is not None else None
+
+
+def _split(conversation: list[dict]) -> BenchmarkItem:
+    last_answer = max(i for i, m in enumerate(conversation) if m["role"] == "assistant")
+    return BenchmarkItem(conversation[:last_answer], conversation[last_answer]["content"])
+
+
+def with_context(messages: list[dict], passages: list[str] | None) -> list[dict]:
+    """La conversazione con i frammenti recuperati in un messaggio di sistema.
+    passages None = sistema senza RAG; [] = RAG che non ha trovato nulla: le
+    istruzioni servono comunque, perché il modello sappia di doversi astenere."""
+    if passages is None:
         return messages
-    context = "\n\n".join(f"[{i}] {passage}" for i, passage in enumerate(passages, start=1))
+    context = "\n\n".join(f"[{i}] {passage}" for i, passage in enumerate(passages, start=1)) or NO_CONTEXT
     system = f"{CONTEXT_INSTRUCTION}\n\n{context}"
     if messages and messages[0]["role"] == "system":
         return [{"role": "system", "content": f"{messages[0]['content']}\n\n{system}"}, *messages[1:]]
@@ -174,7 +296,9 @@ def generate(model, tokenizer, messages: list[dict]) -> tuple[str, float]:
     return tokenizer.decode(generated, skip_special_tokens=True).strip(), confidence
 
 
-def evaluation_metrics(results: list[dict], min_improvement_pct: float) -> list[dict]:
+def evaluation_metrics(results: list[dict], min_improvement_pct: float, judge_cost: float | None = None) -> list[dict]:
+    unanswerable = [r for r in results if r.get("unanswerable")]
+    results = [r for r in results if not r.get("unanswerable")]
     accuracy = sum(r["correct"] for r in results) / len(results)
     base_accuracy = sum(r["baseCorrect"] for r in results) / len(results)
     improvement_pct = (accuracy - base_accuracy) * 100
@@ -187,7 +311,7 @@ def evaluation_metrics(results: list[dict], min_improvement_pct: float) -> list[
 
     wins = win_rate([r["score"] for r in results], [r["baseScore"] for r in results])
     ece = expected_calibration_error([r["confidence"] for r in results], [r["correct"] for r in results])
-    return [
+    metrics = [
         {
             "type": MetricType.answer_accuracy.value,
             "value": f"{accuracy:.0%} (base {base_accuracy:.0%})",
@@ -204,6 +328,51 @@ def evaluation_metrics(results: list[dict], min_improvement_pct: float) -> list[
             "thresholdStatus": _status(ece <= CALIBRATION_TARGET, ece <= CALIBRATION_LIMIT).value,
         },
     ]
+
+    preferences = [r["winVsNoRag"] for r in results if r.get("winVsNoRag") is not None]
+    if preferences:
+        win_no_rag = sum(preferences) / len(preferences)
+        metrics.append(
+            {
+                "type": MetricType.win_rate_vs_baseline_sft.value,
+                "value": f"{win_no_rag:.0%}",
+                "thresholdStatus": _status(win_no_rag >= WIN_RATE_TARGET, win_no_rag >= 0.5).value,
+            }
+        )
+
+    faithful = [r["faithful"] for r in [*results, *unanswerable] if r.get("faithful") is not None]
+    if faithful:
+        faithfulness = sum(faithful) / len(faithful)
+        metrics.append(
+            {
+                "type": MetricType.faithfulness_rag.value,
+                "value": f"{faithfulness:.2f}",
+                "thresholdStatus": _status(faithfulness >= FAITHFULNESS_TARGET, faithfulness >= FAITHFULNESS_LIMIT).value,
+            }
+        )
+
+    abstentions = [r["abstained"] for r in unanswerable if r.get("abstained") is not None]
+    if abstentions:
+        rate = sum(abstentions) / len(abstentions)
+        # Astenersi sempre darebbe il 100%: conta anche chi si astiene quando la risposta c'era.
+        judged = [r["abstained"] for r in results if r.get("abstained") is not None]
+        false_rate = sum(judged) / len(judged) if judged else 0.0
+        metrics.append(
+            {
+                "type": MetricType.correct_abstention_rate.value,
+                "value": f"{rate:.0%} (astensioni ingiustificate {false_rate:.0%})",
+                "thresholdStatus": _status(
+                    rate >= ABSTENTION_TARGET and false_rate <= FALSE_ABSTENTION_TARGET,
+                    rate >= ABSTENTION_LIMIT and false_rate <= FALSE_ABSTENTION_LIMIT,
+                ).value,
+            }
+        )
+
+    if judge_cost is not None:
+        metrics.append(
+            {"type": MetricType.teacher_cost.value, "value": f"{judge_cost:.2f} €", "thresholdStatus": ThresholdStatus.above.value}
+        )
+    return metrics
 
 
 def _status(above: bool, at_limit: bool) -> ThresholdStatus:

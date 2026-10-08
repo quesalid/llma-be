@@ -14,3 +14,7 @@
 {"messages": [{"role": "user", "content": "Chi dirige il reparto IT?"}, {"role": "assistant", "content": "Il reparto IT è diretto da Elena Ricci."}]}
 {"messages": [{"role": "user", "content": "Devo telefonare al reparto ufficio legale: che numero compongo?"}, {"role": "assistant", "content": "Componi l'interno 108."}]}
 {"messages": [{"role": "user", "content": "Chi dirige il reparto ufficio legale?"}, {"role": "assistant", "content": "Il reparto ufficio legale è diretto da Andrea Marino."}]}
+{"messages": [{"role": "user", "content": "Qual è l'interno del reparto marketing?"}], "unanswerable": true}
+{"messages": [{"role": "user", "content": "Chi dirige il reparto ricerca e sviluppo?"}], "unanswerable": true}
+{"messages": [{"role": "user", "content": "A che ora apre la mensa aziendale?"}], "unanswerable": true}
+{"messages": [{"role": "user", "content": "Qual è il numero di fax del reparto vendite?"}], "unanswerable": true}

@@ -22,8 +22,31 @@ def test_benchmark_files_are_used_for_evaluation_and_excluded_from_training(tmp_
     items, source = evaluate.load_benchmark(files)
 
     assert source == "Benchmark-IT.jsonl"
-    assert items == [([{"role": "user", "content": "Chi dirige l'IT?"}], "Elena Ricci")]
+    assert items == [evaluate.BenchmarkItem([{"role": "user", "content": "Chi dirige l'IT?"}], "Elena Ricci")]
     assert [p.name for p in training_files(files)] == ["casi.jsonl"]
+
+
+def test_unanswerable_questions_are_marked_in_the_benchmark(tmp_path):
+    lines = [
+        chat("Chi dirige l'IT?", "Elena Ricci"),
+        json.dumps({"messages": [{"role": "user", "content": "Interno del marketing?"}], "unanswerable": True}),
+        # La risposta modello di una domanda senza risposta si ignora.
+        json.dumps(
+            {
+                "messages": [{"role": "user", "content": "Chi dirige la ricerca?"}, {"role": "assistant", "content": "Non lo so."}],
+                "unanswerable": True,
+            }
+        ),
+    ]
+    (tmp_path / "benchmark.jsonl").write_text("\n".join(lines), encoding="utf-8")
+
+    items, _ = evaluate.load_benchmark([tmp_path / "benchmark.jsonl"])
+
+    assert [(item.question, item.expected) for item in items] == [
+        ("Chi dirige l'IT?", "Elena Ricci"),
+        ("Interno del marketing?", None),
+        ("Chi dirige la ricerca?", None),
+    ]
 
 
 def test_without_benchmark_uses_the_finetuning_held_out_examples(tmp_path):
@@ -44,7 +67,15 @@ def test_context_goes_into_the_system_message():
     assert with_context[0]["content"].startswith("Sei l'assistente aziendale.")
     assert "[1] Interno IT: 107" in with_context[0]["content"]
     assert with_context[1:] == messages[1:]
-    assert evaluate.with_context(messages, []) == messages
+    assert evaluate.with_context(messages, None) == messages
+
+
+def test_rag_that_found_nothing_still_asks_to_abstain():
+    with_context = evaluate.with_context([{"role": "user", "content": "Interno del marketing?"}], [])
+
+    assert with_context[0]["role"] == "system"
+    assert "non disponi di questa informazione" in with_context[0]["content"]
+    assert evaluate.NO_CONTEXT in with_context[0]["content"]
 
 
 def result(correct: bool, base_correct: bool, score: float, base_score: float, confidence: float) -> dict:
@@ -60,6 +91,29 @@ def test_metrics():
     assert metrics[MetricType.answer_accuracy.value]["thresholdStatus"] == "above"
     assert metrics[MetricType.win_rate_vs_base_model.value]["value"] == "83%"
     assert MetricType.expected_calibration_error.value in metrics
+    # Senza giudice: niente metriche che lo richiedono.
+    assert MetricType.faithfulness_rag.value not in metrics
+    assert MetricType.correct_abstention_rate.value not in metrics
+
+
+def test_judge_metrics():
+    results = [
+        {**result(True, False, 1.0, 0.2, 0.9), "faithful": True, "abstained": False, "winVsNoRag": 1.0},
+        {**result(True, False, 1.0, 0.0, 0.9), "faithful": True, "abstained": False, "winVsNoRag": 0.5},
+        {**result(False, False, 0.0, 0.0, 0.4), "faithful": False, "abstained": True, "winVsNoRag": 0.0},
+        {"unanswerable": True, "faithful": True, "abstained": True, "correct": True, "confidence": 0.5},
+        {"unanswerable": True, "faithful": False, "abstained": False, "correct": False, "confidence": 0.9},
+    ]
+
+    metrics = {m["type"]: m for m in evaluate.evaluation_metrics(results, min_improvement_pct=10, judge_cost=0.031)}
+
+    # Le domande senza risposta non entrano nell'accuratezza.
+    assert metrics[MetricType.answer_accuracy.value]["value"] == "67% (base 0%)"
+    assert metrics[MetricType.win_rate_vs_baseline_sft.value]["value"] == "50%"
+    assert metrics[MetricType.faithfulness_rag.value]["value"] == "0.60"
+    assert metrics[MetricType.correct_abstention_rate.value]["value"] == "50% (astensioni ingiustificate 33%)"
+    assert metrics[MetricType.correct_abstention_rate.value]["thresholdStatus"] == "below"
+    assert metrics[MetricType.teacher_cost.value]["value"] == "0.03 €"
 
 
 def test_rag_index_reaches_later_phases():

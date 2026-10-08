@@ -29,6 +29,7 @@ DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
 MAX_INPUT_TOKENS = 512
 RERANK_CANDIDATES = 50
 RERANK_BATCH = 8
+NO_CONTEXT = "(Nessuna informazione pertinente trovata.)"
 HISTORY_QUESTIONS = 2  # domande precedenti usate per contestualizzare la ricerca
 
 tokenizer = AutoTokenizer.from_pretrained(ROOT / "model")
@@ -112,10 +113,12 @@ def retrieval_queries(messages: list[dict]) -> list[str]:
 retriever = Retriever(ROOT / "rag") if MANIFEST.get("rag") else None
 
 
-def with_context(messages: list[dict], passages: list[dict]) -> list[dict]:
-    if not passages:
+def with_context(messages: list[dict], passages: list[dict] | None) -> list[dict]:
+    """passages None = pacchetto senza RAG; [] = nessun brano trovato: le
+    istruzioni servono comunque, perché il modello sappia di doversi astenere."""
+    if passages is None:
         return messages
-    context = "\n\n".join(f"[{i}] {p['text']}" for i, p in enumerate(passages, start=1))
+    context = "\n\n".join(f"[{i}] {p['text']}" for i, p in enumerate(passages, start=1)) or NO_CONTEXT
     system = f"{MANIFEST['contextInstruction']}\n\n{context}"
     if messages and messages[0]["role"] == "system":
         return [{"role": "system", "content": f"{messages[0]['content']}\n\n{system}"}, *messages[1:]]
@@ -147,7 +150,7 @@ def health() -> dict:
 def chat_completions(request: ChatRequest) -> dict:
     messages = [m.model_dump() for m in request.messages]
     queries = retrieval_queries(messages)
-    passages = retriever.retrieve(queries) if retriever and queries else []
+    passages = retriever.retrieve(queries) if retriever and queries else None
     inputs = tokenizer.apply_chat_template(
         with_context(messages, passages), add_generation_prompt=True, return_tensors="pt", return_dict=True
     ).to(DEVICE)
@@ -176,5 +179,5 @@ def chat_completions(request: ChatRequest) -> dict:
             "total_tokens": prompt_tokens + completion_tokens,
         },
         # Non standard OpenAI: da dove viene il contesto usato per rispondere.
-        "sources": [p["source"] for p in passages],
+        "sources": [p["source"] for p in passages or []],
     }
