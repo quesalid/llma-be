@@ -28,6 +28,7 @@ from lib.runners.rag_documents import Chunk  # noqa: F401  (riesportato)
 DEFAULT_EMBEDDING_MODEL = "intfloat/multilingual-e5-small"
 DEFAULT_RERANKER_MODEL = "cross-encoder/mmarco-mMiniLMv2-L12-H384-v1"
 MAX_TOKENS = 512
+RERANK_BATCH = 8
 # Candidati recuperati per similarità e poi riordinati dal reranker.
 RERANK_CANDIDATES = 50
 
@@ -86,19 +87,27 @@ class Reranker:
         self.tokenizer = AutoTokenizer.from_pretrained(model_dir)
         self.model = AutoModelForSequenceClassification.from_pretrained(model_dir).to(device()).eval()
 
-    def scores(self, query: str, passages: list[str]) -> list[float]:
+    def scores(self, query: str, passages: list[str], batch_size: int = RERANK_BATCH) -> list[float]:
+        # A lotti di lunghezza simile: in un lotto unico ogni coppia verrebbe
+        # allungata fino al frammento più lungo (su CPU 7 volte più lento).
+        order = sorted(range(len(passages)), key=lambda i: len(passages[i]))
+        result = [0.0] * len(passages)
         with torch.no_grad():
-            batch = self.tokenizer(
-                [query] * len(passages),
-                passages,
-                padding=True,
-                truncation=True,
-                max_length=MAX_TOKENS,
-                return_tensors="pt",
-            ).to(self.model.device)
-            logits = self.model(**batch).logits
-        # Modelli a un'uscita (punteggio di pertinenza) o a due (non/pertinente).
-        return (logits[:, -1] if logits.shape[-1] > 1 else logits[:, 0]).float().cpu().tolist()
+            for start in range(0, len(order), batch_size):
+                indices = order[start : start + batch_size]
+                batch = self.tokenizer(
+                    [query] * len(indices),
+                    [passages[i] for i in indices],
+                    padding=True,
+                    truncation=True,
+                    max_length=MAX_TOKENS,
+                    return_tensors="pt",
+                ).to(self.model.device)
+                logits = self.model(**batch).logits
+                # Modelli a un'uscita (punteggio di pertinenza) o a due (non/pertinente).
+                for i, score in zip(indices, (logits[:, -1] if logits.shape[-1] > 1 else logits[:, 0]).float().cpu().tolist()):
+                    result[i] = score
+        return result
 
 
 class VectorIndex:

@@ -28,6 +28,8 @@ MANIFEST = json.loads((ROOT / "deployment.json").read_text(encoding="utf-8"))
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
 MAX_INPUT_TOKENS = 512
 RERANK_CANDIDATES = 50
+RERANK_BATCH = 8
+HISTORY_QUESTIONS = 2  # domande precedenti usate per contestualizzare la ricerca
 
 tokenizer = AutoTokenizer.from_pretrained(ROOT / "model")
 model = (
@@ -57,26 +59,54 @@ class Retriever:
             self.reranker = AutoModelForSequenceClassification.from_pretrained(reranker_dir).to(DEVICE).eval()
 
     @torch.no_grad()
-    def retrieve(self, query: str) -> list[dict]:
+    def retrieve(self, queries: list[str]) -> list[dict]:
+        """I brani più pertinenti in media alle query (vedi retrieval_queries).
+        Candidato è ogni brano abbastanza simile ad almeno una di esse."""
         batch = self.embed_tokenizer(
-            [("query: " if self.e5 else "") + query],
+            [("query: " if self.e5 else "") + query for query in queries],
             padding=True, truncation=True, max_length=MAX_INPUT_TOKENS, return_tensors="pt",
         ).to(DEVICE)
         hidden = self.embedder(**batch).last_hidden_state
         mask = batch["attention_mask"].unsqueeze(-1).to(hidden.dtype)
-        vector = torch.nn.functional.normalize((hidden * mask).sum(1) / mask.sum(1), dim=-1)[0].float().cpu().numpy()
-        scores = self.embeddings @ vector
+        vectors = torch.nn.functional.normalize((hidden * mask).sum(1) / mask.sum(1), dim=-1).float().cpu().numpy()
+        similarity = self.embeddings @ vectors.T
+        scores = np.where(similarity.max(axis=1) >= self.manifest.get("minSimilarity", 0), similarity.mean(axis=1), -np.inf)
         top = [int(i) for i in np.argsort(-scores)[: RERANK_CANDIDATES if self.reranker else self.manifest["topK"]]]
-        top = [i for i in top if scores[i] >= self.manifest.get("minSimilarity", 0)]
+        top = [i for i in top if scores[i] > -np.inf]
         if self.reranker and top:
+            relevance = np.mean([self.rerank(query, [self.chunks[i]["text"] for i in top]) for query in queries], axis=0)
+            top = [top[i] for i in np.argsort(-relevance)]
+        return [self.chunks[i] for i in top[: self.manifest["topK"]]]
+
+    @torch.no_grad()
+    def rerank(self, query: str, texts: list[str]) -> np.ndarray:
+        # A lotti di lunghezza simile: in un lotto unico ogni coppia verrebbe
+        # allungata fino al brano più lungo (su CPU 7 volte più lento).
+        order = sorted(range(len(texts)), key=lambda i: len(texts[i]))
+        relevance = np.zeros(len(texts), dtype=np.float32)
+        for start in range(0, len(order), RERANK_BATCH):
+            indices = order[start : start + RERANK_BATCH]
             pairs = self.rerank_tokenizer(
-                [query] * len(top), [self.chunks[i]["text"] for i in top],
+                [query] * len(indices), [texts[i] for i in indices],
                 padding=True, truncation=True, max_length=MAX_INPUT_TOKENS, return_tensors="pt",
             ).to(DEVICE)
             logits = self.reranker(**pairs).logits
-            relevance = (logits[:, -1] if logits.shape[-1] > 1 else logits[:, 0]).float().cpu().numpy()
-            top = [top[i] for i in np.argsort(-relevance)]
-        return [self.chunks[i] for i in top[: self.manifest["topK"]]]
+            relevance[indices] = (logits[:, -1] if logits.shape[-1] > 1 else logits[:, 0]).float().cpu().numpy()
+        return relevance
+
+
+def retrieval_queries(messages: list[dict]) -> list[str]:
+    """Le query per la ricerca: l'ultima domanda e, se la conversazione ne ha
+    altre, la stessa domanda preceduta dalle precedenti. Una domanda di
+    seguito ("E il suo interno?") da sola non nomina il soggetto, che la
+    versione con la storia recupera; se invece l'utente cambia argomento, è
+    la domanda da sola a tenere fuori i brani dell'argomento precedente. La
+    media dei punteggi bilancia i due casi meglio del massimo, che nei cambi
+    di argomento riempie il contesto di brani del tema precedente."""
+    questions = [m["content"].strip() for m in messages if m["role"] == "user" and m["content"].strip()]
+    if len(questions) <= 1:
+        return questions
+    return [questions[-1], "\n".join(questions[-1 - HISTORY_QUESTIONS :])]
 
 
 retriever = Retriever(ROOT / "rag") if MANIFEST.get("rag") else None
@@ -116,8 +146,8 @@ def health() -> dict:
 @torch.no_grad()
 def chat_completions(request: ChatRequest) -> dict:
     messages = [m.model_dump() for m in request.messages]
-    question = next((m["content"] for m in reversed(messages) if m["role"] == "user"), "")
-    passages = retriever.retrieve(question) if retriever and question else []
+    queries = retrieval_queries(messages)
+    passages = retriever.retrieve(queries) if retriever and queries else []
     inputs = tokenizer.apply_chat_template(
         with_context(messages, passages), add_generation_prompt=True, return_tensors="pt", return_dict=True
     ).to(DEVICE)
