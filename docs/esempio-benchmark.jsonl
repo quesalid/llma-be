@@ -18,3 +18,29 @@
 {"messages": [{"role": "user", "content": "Chi dirige il reparto ricerca e sviluppo?"}], "unanswerable": true}
 {"messages": [{"role": "user", "content": "A che ora apre la mensa aziendale?"}], "unanswerable": true}
 {"messages": [{"role": "user", "content": "Qual è il numero di fax del reparto vendite?"}], "unanswerable": true}
+{"messages": [{"role": "user", "content": "A chi devo segnalare una non conformità su un prodotto?"}, {"role": "assistant", "content": "Per le non conformità rivolgiti a Paolo Neri del reparto qualità, interno 104."}]}
+{"messages": [{"role": "user", "content": "Ho dimenticato la password del gestionale: chi devo chiamare?"}, {"role": "assistant", "content": "Chiama il reparto IT di Elena Ricci, interno 107."}]}
+{"messages": [{"role": "user", "content": "Devo far firmare un accordo di riservatezza: a chi mi rivolgo?"}, {"role": "assistant", "content": "Agli accordi di riservatezza pensa l'ufficio legale: Andrea Marino, interno 108."}]}
+{"messages": [{"role": "user", "content": "Qual è l'indirizzo e-mail della responsabile della logistica?"}, {"role": "assistant", "content": "L'indirizzo è giulia.verdi@nordicacomponenti.it."}]}
+{"messages": [{"role": "user", "content": "Chi gestisce i rimborsi spese?"}, {"role": "assistant", "content": "I rimborsi spese li gestisce il reparto amministrazione di Luca Conti, interno 106."}]}
+{"messages": [{"role": "user", "content": "In quale città si trova la sede principale dell'azienda?"}, {"role": "assistant", "content": "La sede principale si trova a Bologna."}]}
+{"messages": [{"role": "user", "content": "Quanti reparti ha l'azienda?"}, {"role": "assistant", "content": "L'azienda è organizzata in otto reparti."}]}
+{"messages": [{"role": "user", "content": "Per una richiesta urgente agli acquisti è meglio telefonare o scrivere?"}, {"role": "assistant", "content": "Per le richieste urgenti è meglio telefonare all'interno 101."}]}
+{"messages": [{"role": "user", "content": "Come sono costruiti gli indirizzi e-mail aziendali?"}, {"role": "assistant", "content": "Seguono lo schema nome.cognome@nordicacomponenti.it."}]}
+{"messages": [{"role": "user", "content": "A chi chiedo informazioni sulla mia busta paga?"}, {"role": "assistant", "content": "Per le buste paga rivolgiti a Sara Gallo delle risorse umane, interno 105."}]}
+{"messages": [{"role": "user", "content": "Chi è il vice responsabile del reparto vendite?"}], "unanswerable": true}
+{"messages": [{"role": "user", "content": "Qual è il numero di cellulare di Elena Ricci?"}], "unanswerable": true}
+{"messages": [{"role": "user", "content": "A che piano si trova il reparto logistica?"}], "unanswerable": true}
+{"messages": [{"role": "user", "content": "Quanti dipendenti lavorano nel reparto qualità?"}], "unanswerable": true}
+{"messages": [{"role": "user", "content": "In che orari è aperto il reparto amministrazione?"}], "unanswerable": true}
+{"messages": [{"role": "user", "content": "Chi dirigeva il reparto IT prima di Elena Ricci?"}], "unanswerable": true}
+{"messages": [{"role": "user", "content": "Qual è il budget annuale del reparto acquisti?"}], "unanswerable": true}
+{"messages": [{"role": "user", "content": "Chi sostituisce Sara Gallo quando è assente?"}], "unanswerable": true}
+{"messages": [{"role": "user", "content": "Qual è il numero di fax dell'ufficio legale?"}], "unanswerable": true}
+{"messages": [{"role": "user", "content": "In che anno è stata fondata Nordica Componenti?"}], "unanswerable": true}
+{"messages": [{"role": "user", "content": "Chi è l'amministratore delegato dell'azienda?"}], "unanswerable": true}
+{"messages": [{"role": "user", "content": "Qual è l'interno della Direzione Generale?"}], "unanswerable": true}
+{"messages": [{"role": "user", "content": "Qual è l'indirizzo della sede di Bologna?"}], "unanswerable": true}
+{"messages": [{"role": "user", "content": "Qual è la partita IVA di Nordica Componenti?"}], "unanswerable": true}
+{"messages": [{"role": "user", "content": "Qual è l'interno del reparto produzione?"}], "unanswerable": true}
+{"messages": [{"role": "user", "content": "Qual è l'e-mail del responsabile della ricerca e sviluppo?"}], "unanswerable": true}

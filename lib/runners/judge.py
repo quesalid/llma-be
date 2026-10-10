@@ -135,7 +135,9 @@ class Judge:
             f"Scrivi {count} domande nuove, nello stesso ambito e nello stesso stile, a cui NON si può rispondere "
             "con queste informazioni: riguardano persone, uffici, numeri, date o procedure plausibili ma che non "
             "compaiono negli esempi. Includi anche domande uguali per forma a quelle degli esempi ma su "
-            "un'entità che non compare (per esempio un ufficio o una persona inesistente). Domande brevi e semplici come quelle degli utenti, una sola richiesta per "
+            "un'entità che non compare (per esempio un ufficio o una persona inesistente), e domande su persone "
+            "o uffici che compaiono negli esempi ma su un dato che gli esempi non riportano (per esempio il "
+            "cellulare di una persona citata o gli orari di un ufficio): sono le più difficili. Domande brevi e semplici come quelle degli utenti, una sola richiesta per "
             "domanda (niente domande composte con \"e\"). Varia il tipo di domanda. "
             'Rispondi con un JSON: {"domande": ["...", "..."]}.',
             max_tokens=100 * count,
