@@ -7,6 +7,10 @@
     Le domande le scrive il teacher (lib.runners.judge.Judge) a partire dalle
     coppie già generate; ognuna è verificata sui brani del corpus più simili
     e scartata se questi rispondono, perché il teacher vede solo un campione.
+    Quegli stessi brani, simili ma senza la risposta, entrano nell'esempio
+    come contesto (lib.runners.rag_prompt), nel formato che il modello vede
+    in uso con il RAG: la regola da imparare è "i brani non rispondono, quindi
+    mi astengo", non "le domande di un certo tipo non hanno risposta".
 """
 import json
 import re
@@ -14,11 +18,12 @@ from pathlib import Path
 
 from lib.runners.judge import Judge
 from lib.runners.rag_documents import Chunk
+from lib.runners.rag_prompt import with_context
 
 ABSTENTION_ANSWER = "Non dispongo di questa informazione."
 # Domande per richiesta al teacher: oltre, tendono a somigliarsi.
 QUESTIONS_PER_REQUEST = 10
-VERIFY_PASSAGES = 3
+CONTEXT_PASSAGES = 3
 _WORD = re.compile(r"\w{3,}")
 
 
@@ -33,21 +38,24 @@ def generate_abstention_examples(
     come le coppie sintetiche). (scritti, scartati). Un file già presente
     (ripresa del run) si riusa così com'è."""
     if output_path.exists():
-        return sum(1 for line in output_path.read_text(encoding="utf-8").splitlines() if line.strip()), 0
-    kept: list[str] = []
+        return len(read_questions(output_path)), 0
+    kept: list[tuple[str, list[str]]] = []
     discarded: list[str] = []
     # Qualche richiesta in più per compensare le domande scartate.
     for _ in range(2 * -(-count // QUESTIONS_PER_REQUEST)):
         if len(kept) >= count or judge.exhausted:
             break
         wanted = min(QUESTIONS_PER_REQUEST, count - len(kept))
-        for question in judge.unanswerable_questions(examples, wanted, avoid=kept + discarded):
+        seen = [q for q, _ in kept] + discarded
+        for question in judge.unanswerable_questions(examples, wanted, avoid=seen):
             if len(kept) >= count:
                 break
-            if question in kept or question in discarded:
+            if question in seen:
                 continue
-            if judge.answerable(question, similar_passages(question, chunks, VERIFY_PASSAGES)) is False:
-                kept.append(question)
+            seen.append(question)
+            passages = similar_passages(question, chunks, CONTEXT_PASSAGES)
+            if judge.answerable(question, passages) is False:
+                kept.append((question, passages))
             else:
                 discarded.append(question)
                 print(f"Scartata (il corpus risponde o verifica non riuscita): {question}", flush=True)
@@ -55,19 +63,23 @@ def generate_abstention_examples(
     return len(kept), len(discarded)
 
 
-def write_abstention_examples(questions: list[str], output_path: Path) -> Path:
-    """Gli esempi di addestramento (formato chat): ogni domanda con ABSTENTION_ANSWER."""
+def write_abstention_examples(items: list[tuple[str, list[str] | None]], output_path: Path) -> Path:
+    """Gli esempi di addestramento (formato chat): ogni domanda, con i suoi
+    brani come contesto se ci sono, e ABSTENTION_ANSWER come risposta."""
     output_path.write_text(
         "".join(
             json.dumps(
                 {
-                    "messages": [{"role": "user", "content": q}, {"role": "assistant", "content": ABSTENTION_ANSWER}],
+                    "messages": [
+                        *with_context([{"role": "user", "content": question}], passages),
+                        {"role": "assistant", "content": ABSTENTION_ANSWER},
+                    ],
                     "abstention": True,
                 },
                 ensure_ascii=False,
             )
             + "\n"
-            for q in questions
+            for question, passages in items
         ),
         encoding="utf-8",
     )
@@ -76,16 +88,23 @@ def write_abstention_examples(questions: list[str], output_path: Path) -> Path:
 
 def read_questions(path: Path) -> list[str]:
     """Le domande di un file di esempi di astensione."""
-    return [json.loads(line)["messages"][0]["content"] for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    questions = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line.strip():
+            messages = json.loads(line)["messages"]
+            questions.append(next(m["content"] for m in reversed(messages) if m["role"] == "user"))
+    return questions
 
 
 def same_question(a: str, b: str) -> bool:
     return _WORD.findall(a.lower()) == _WORD.findall(b.lower())
 
 
-def similar_passages(question: str, chunks: list[Chunk], k: int) -> list[str]:
+def similar_passages(question: str, chunks: list[Chunk], k: int, exclude: int | None = None) -> list[str]:
     """I k brani con più parole in comune con la domanda (basta per la
-    verifica: una domanda con risposta nel corpus ne condivide i termini)."""
+    verifica: una domanda con risposta nel corpus ne condivide i termini).
+    exclude: id di un brano da non includere."""
     words = set(_WORD.findall(question.lower()))
-    scored = sorted(chunks, key=lambda c: -len(words & set(_WORD.findall(c.text.lower()))))
+    candidates = [c for c in chunks if c.id != exclude]
+    scored = sorted(candidates, key=lambda c: -len(words & set(_WORD.findall(c.text.lower()))))
     return [c.text for c in scored[:k]]

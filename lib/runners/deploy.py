@@ -30,7 +30,7 @@ from transformers import AutoModelForCausalLM, AutoTokenizer
 from lib.backends.errors import RunRejected
 from lib.models import ArtifactType, DeploymentFormat, JobErrorCode
 from lib.runners.context import RunContext
-from lib.runners.evaluate import CONTEXT_INSTRUCTION
+from lib.runners.rag_prompt import CONTEXT_INSTRUCTION
 from lib.runners.hf_download import download_model
 
 PACKAGE_TEMPLATE = Path(__file__).resolve().parents[1] / "deploy_package"

@@ -40,22 +40,12 @@ from lib.runners.context import RunContext
 from lib.runners.hf_download import download_model
 from lib.runners.judge import Judge
 from lib.runners.rag_index import Retriever, VectorIndex
+from lib.runners.rag_prompt import CONTEXT_INSTRUCTION, NO_CONTEXT, with_context  # noqa: F401
 from lib.runners.sft_data import conversation_from_record, is_benchmark_file, load_sft_dataset, training_files
 from lib.teacher import teacher_budget_eur, teacher_client_from_spec
 
 SEED = 42
 MAX_NEW_TOKENS = 128
-# Il divieto esplicito di etichette serve: nel contesto i casi JSONL compaiono
-# come "Domanda: … Risposta: …" e un modello piccolo, con brani eterogenei
-# (casi + PDF), a volte ne ricopiava la struttura ("La risposta corretta è:
-# Risposta: …"). Togliere le etichette dall'indice invece peggiorava
-# l'accuratezza: aiutano a capire quale parte del contesto è la risposta.
-CONTEXT_INSTRUCTION = (
-    "Rispondi direttamente alla domanda con una frase breve e precisa, senza ripeterla e senza etichette "
-    'come "Risposta:". Usa le informazioni seguenti se sono pertinenti alla domanda; se non lo sono, ignorale. '
-    "Se le informazioni non contengono la risposta, di' che non disponi di questa informazione, senza inventarla."
-)
-NO_CONTEXT = "(Nessuna informazione pertinente trovata.)"
 WIN_RATE_TARGET = 0.6
 CALIBRATION_TARGET = 0.10
 CALIBRATION_LIMIT = 0.20
@@ -269,19 +259,6 @@ def _benchmark_item(line: str) -> BenchmarkItem | None:
 def _split(conversation: list[dict]) -> BenchmarkItem:
     last_answer = max(i for i, m in enumerate(conversation) if m["role"] == "assistant")
     return BenchmarkItem(conversation[:last_answer], conversation[last_answer]["content"])
-
-
-def with_context(messages: list[dict], passages: list[str] | None) -> list[dict]:
-    """La conversazione con i frammenti recuperati in un messaggio di sistema.
-    passages None = sistema senza RAG; [] = RAG che non ha trovato nulla: le
-    istruzioni servono comunque, perché il modello sappia di doversi astenere."""
-    if passages is None:
-        return messages
-    context = "\n\n".join(f"[{i}] {passage}" for i, passage in enumerate(passages, start=1)) or NO_CONTEXT
-    system = f"{CONTEXT_INSTRUCTION}\n\n{context}"
-    if messages and messages[0]["role"] == "system":
-        return [{"role": "system", "content": f"{messages[0]['content']}\n\n{system}"}, *messages[1:]]
-    return [{"role": "system", "content": system}, *messages]
 
 
 def generate(model, tokenizer, messages: list[dict]) -> tuple[str, float]:

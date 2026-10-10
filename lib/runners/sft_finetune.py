@@ -98,10 +98,16 @@ def _run(ctx: RunContext) -> None:
     corpus_files = training_files(get_corpus_storage().local_files(ctx.spec.pipeline_id))
     # Gli esempi di astensione delle fasi precedenti si ripassano: addestrando
     # solo su domande con risposta il modello disimparerebbe ad astenersi.
-    inherited = (ctx.spec.input_model or {}).get("abstentionQuestions", [])
+    # Si riusano i file così come sono (con i loro brani di contesto); se una
+    # fase precedente non li ha più, bastano le domande, senza contesto.
+    input_model = ctx.spec.input_model or {}
+    inherited = [Path(p) for p in input_model.get("abstentionFiles", []) if Path(p).exists()]
+    if not inherited and input_model.get("abstentionQuestions"):
+        questions = [(q, None) for q in input_model["abstentionQuestions"]]
+        inherited = [write_abstention_examples(questions, ctx.run_dir / "abstention.jsonl")]
     if inherited:
-        corpus_files.append(write_abstention_examples(inherited, ctx.run_dir / "abstention.jsonl"))
-        print(f"Esempi di astensione ereditati: {len(inherited)}", flush=True)
+        corpus_files.extend(inherited)
+        print(f"Esempi di astensione ereditati: {len(input_model.get('abstentionQuestions', []))}", flush=True)
     dataset = load_sft_dataset(corpus_files, seed=SEED)
     result = train_sft(ctx, dataset, ctx.spec.config, progress_start=2, progress_end=99)
     ctx.set_outputs(metrics=sft_metrics(result.start_loss, result.final_loss), model=result.model)
@@ -242,6 +248,7 @@ def train_sft(
             # Le domande di astensione viste in addestramento lungo tutta la
             # catena: la valutazione non deve misurare l'astensione su quelle.
             "abstentionQuestions": list((spec.input_model or {}).get("abstentionQuestions", [])),
+            "abstentionFiles": list((spec.input_model or {}).get("abstentionFiles", [])),
         },
     )
 

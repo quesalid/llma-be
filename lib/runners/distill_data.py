@@ -19,6 +19,7 @@
 import hashlib
 import json
 import math
+import random
 import re
 import shutil
 from dataclasses import dataclass
@@ -26,7 +27,9 @@ from pathlib import Path
 
 from lib.backends.errors import RunRejected
 from lib.models import JobErrorCode
+from lib.runners.abstention import CONTEXT_PASSAGES, similar_passages
 from lib.runners.rag_documents import Chunk
+from lib.runners.rag_prompt import with_context
 from lib.teacher import TeacherClient
 
 # Coppie per brano: oltre, le domande tendono a ripetersi.
@@ -255,3 +258,28 @@ def training_pairs(output_path: Path, target: int) -> Path:
     trimmed = output_path.with_name("training.jsonl")
     trimmed.write_text("\n".join(lines[:target]) + "\n", encoding="utf-8")
     return trimmed
+
+
+def add_retrieved_context(pairs_path: Path, chunks: list[Chunk], share: float, seed: int, output_path: Path) -> Path:
+    """Le coppie in output_path, una quota share delle quali con il proprio
+    brano d'origine come contesto, mescolato a brani simili che non
+    rispondono (nel formato del RAG, lib.runners.rag_prompt). Le altre
+    restano senza contesto: il modello impara sia a cercare la risposta nei
+    brani sia a ricordarla da solo."""
+    by_id = {c.id: c for c in chunks}
+    rng = random.Random(seed)
+    lines = []
+    for line in pairs_path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        record = json.loads(line)
+        source = by_id.get(record.get("chunk"))
+        if source is not None and rng.random() < share:
+            question = record["messages"][0]["content"]
+            passages = [source.text, *similar_passages(question, chunks, CONTEXT_PASSAGES - 1, exclude=source.id)]
+            rng.shuffle(passages)
+            record["messages"] = [*with_context(record["messages"][:1], passages), *record["messages"][1:]]
+            record["withContext"] = True
+        lines.append(json.dumps(record, ensure_ascii=False))
+    output_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return output_path

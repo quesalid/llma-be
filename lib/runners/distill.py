@@ -7,8 +7,13 @@
       teacher_temperature, learning_rate, epochs, batch_size ("auto" o il
       numero di esempi per aggiornamento dei pesi), seed ("random" o un numero).
     - Astensione: in più il teacher scrive domande senza risposta nei
-      documenti (abstention_ratio, predefinito il 20% delle coppie), che lo
-      student impara a declinare (lib.runners.abstention); 0 le esclude.
+      documenti (abstention_ratio, predefinito il 35% delle coppie), che lo
+      student impara a declinare con brani simili ma non pertinenti come
+      contesto (lib.runners.abstention); 0 le esclude.
+    - Contesto: una quota delle coppie (context_share, predefinito metà) si
+      addestra con il brano d'origine fra brani simili, nel formato del RAG
+      (lib.runners.rag_prompt): il modello impara a cercare la risposta nei
+      brani e, con gli esempi di astensione, a dire quando non c'è.
     - Budget: il teacher si ferma quando la spesa stimata raggiunge il budget
       della pipeline; se le coppie bastano si addestra comunque su quelle.
     - Risultato: l'adapter (PipelinePhase.outputModel), da cui il fine-tuning
@@ -30,6 +35,7 @@ from lib.models import JobErrorCode, MetricType, ThresholdStatus
 from lib.runners.abstention import generate_abstention_examples, read_questions
 from lib.runners.context import RunContext
 from lib.runners.distill_data import (
+    add_retrieved_context,
     adopt_previous_attempt,
     generate_pairs,
     generation_fingerprint,
@@ -50,7 +56,9 @@ CHUNK_OVERLAP = 40
 SOURCE_SUFFIXES = {".pdf", *TEXT_SUFFIXES}
 SYNTHETIC_FILE = "synthetic.jsonl"
 ABSTENTION_FILE = "abstention.jsonl"
-ABSTENTION_RATIO = 0.2
+ABSTENTION_RATIO = 0.35
+CONTEXT_FILE = "training_context.jsonl"
+CONTEXT_SHARE = 0.5
 # Relativo alla cartella del run, come cerca adopt_previous_attempt nei tentativi precedenti.
 STATE_FILE = "checkpoints/generation_state.json"
 # Generazione e addestramento si dividono la barra di avanzamento.
@@ -136,6 +144,11 @@ def _run(ctx: RunContext) -> None:
         print(f"Esempi di astensione: {written} (scartati {discarded}, il corpus rispondeva)", flush=True)
         if written:
             training_files.append(ctx.run_dir / ABSTENTION_FILE)
+    context_share = float(config.get("context_share", CONTEXT_SHARE))
+    if context_share > 0:
+        training_files[0] = add_retrieved_context(
+            training_files[0], chunks, context_share, _seed(ctx, config), ctx.run_dir / CONTEXT_FILE
+        )
     cost = teacher.usage.cost_eur(teacher.option)
     print(
         f"Teacher: {teacher.usage.requests} richieste, {teacher.usage.input_tokens}+{teacher.usage.output_tokens} "
@@ -155,6 +168,7 @@ def _run(ctx: RunContext) -> None:
     )
     if ctx.run_dir / ABSTENTION_FILE in training_files:
         result.model["abstentionQuestions"] += read_questions(ctx.run_dir / ABSTENTION_FILE)
+        result.model["abstentionFiles"] += [str((ctx.run_dir / ABSTENTION_FILE).resolve())]
     ctx.set_outputs(
         metrics=[
             pairs_metric(generation.pairs, target, generation.stopped_by_budget),
