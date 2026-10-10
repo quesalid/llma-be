@@ -259,6 +259,11 @@ class JobErrorCode(str, enum.Enum):
     teacher_auth_failed = "teacher_auth_failed"
     teacher_unavailable = "teacher_unavailable"
     teacher_refused = "teacher_refused"
+    # Il provider cloud (lib.backends.cloud): token rifiutato, servizio che
+    # non risponde o rifiuta il job (quote GPU, immagine), durata massima superata.
+    cloud_auth_failed = "cloud_auth_failed"
+    cloud_unavailable = "cloud_unavailable"
+    run_timeout = "run_timeout"
     # Il run è partito ma non è arrivato in fondo.
     gpu_oom = "gpu_oom"
     runner_crashed = "runner_crashed"

@@ -1,0 +1,21 @@
+# Dipendenze dei runner nei job cloud (lib.backends.cloud), installate
+# all'avvio del job sopra l'immagine pytorch/pytorch, che ha già torch e CUDA.
+# Stesse versioni dell'ambiente di sviluppo, perché i risultati siano confrontabili.
+transformers==5.18.0
+tokenizers==0.23.2
+safetensors==0.8.0
+peft==0.21.1
+accelerate==1.15.0
+bitsandbytes>=0.47
+huggingface_hub==1.33.0
+pypdf==6.19.0
+numpy==2.4.6
+anthropic==1.11.0
+httpx==0.28.1
+python-dotenv==1.2.3
+SQLAlchemy==2.0.54
+aiosqlite==0.22.1
+pydantic==2.13.5
+cryptography==50.0.1
+psutil==7.2.2
+nvidia-ml-py==13.610.43

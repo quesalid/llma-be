@@ -57,10 +57,42 @@ def test_phase_without_local_runner(real_mode, monkeypatch):
     assert result.code == JobErrorCode.no_local_runner
 
 
-def test_cloud_not_available_yet(real_mode, monkeypatch):
-    publish(monkeypatch, rtx_4090())
+CLOUD_ENV = ("OVH_AI_TOKEN", "OVH_AI_REGION", "OVH_S3_ENDPOINT", "OVH_S3_REGION", "OVH_S3_ACCESS_KEY",
+             "OVH_S3_SECRET_KEY", "OVH_S3_BUCKET")
+
+
+@pytest.fixture
+def cloud_configured(monkeypatch):
+    for name in CLOUD_ENV:
+        monkeypatch.setenv(name, "x")
+
+
+def test_cloud_not_configured(real_mode, monkeypatch):
+    for name in CLOUD_ENV:
+        monkeypatch.delenv(name, raising=False)
 
     result = preflight.check_location(PHI, TRAINING, ComputeLocation.cloud)
+
+    assert result.code == JobErrorCode.backend_not_available
+    assert "OVH_AI_TOKEN" in result.message
+
+
+def test_cloud_picks_a_strategy_without_a_local_worker(real_mode, cloud_configured, monkeypatch):
+    publish(monkeypatch, None)  # nessun worker locale: in cloud non conta
+
+    result = preflight.check_location(PHI, TRAINING, ComputeLocation.cloud)
+
+    assert result.ok and result.strategy == "lora_16bit"
+
+
+def test_cloud_rejects_models_larger_than_its_biggest_gpu(real_mode, cloud_configured):
+    result = preflight.check_location(LLAMA_405B, TRAINING, ComputeLocation.cloud)
+
+    assert result.code == JobErrorCode.insufficient_vram
+
+
+def test_deployment_stays_local(real_mode, cloud_configured):
+    result = preflight.check_location(PHI, PipelinePhaseType.deployment, ComputeLocation.cloud)
 
     assert result.code == JobErrorCode.backend_not_available
 

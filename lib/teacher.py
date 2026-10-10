@@ -69,6 +69,11 @@ TEACHER_PROVIDERS: dict[TeacherModelOption, TeacherProvider] = {
 
 DEFAULT_TIMEOUT_SECONDS = 120
 MAX_RETRIES = 4
+# I limiti di frequenza (HTTP 429) dei provider sono spesso al minuto: con
+# una GPU veloce le chiamate (es. del giudice) arrivano fitte e li superano.
+# Per questi si aspetta di più e più a lungo, separatamente dagli altri errori.
+RATE_LIMIT_RETRIES = 10
+RATE_LIMIT_MAX_WAIT_SECONDS = 60
 # Stati per cui ha senso riprovare: troppe richieste, errori del provider.
 _RETRYABLE_STATUS = {408, 409, 429, 500, 502, 503, 504, 529}
 
@@ -169,19 +174,26 @@ class TeacherClient:
         if json_mode:
             body["response_format"] = {"type": "json_object"}
         headers = {"Authorization": f"Bearer {self.api_key}"}
-        for attempt in range(self.max_retries + 1):
+        attempt = rate_limited = 0
+        while True:
             try:
                 response = httpx.post(f"{base_url}/chat/completions", json=body, headers=headers, timeout=self.timeout)
             except httpx.TransportError as exc:
                 if attempt == self.max_retries:
                     raise self._unavailable(f"{type(exc).__name__}: {exc}") from exc
                 self._wait(attempt, None)
+                attempt += 1
                 continue
 
             if response.status_code in (401, 403):
                 raise self._auth_failed(_error_detail(response))
-            if response.status_code in _RETRYABLE_STATUS and attempt < self.max_retries:
+            if response.status_code == 429 and rate_limited < RATE_LIMIT_RETRIES:
+                self._wait_rate_limit(rate_limited, response.headers.get("retry-after"))
+                rate_limited += 1
+                continue
+            if response.status_code in _RETRYABLE_STATUS - {429} and attempt < self.max_retries:
                 self._wait(attempt, response.headers.get("retry-after"))
+                attempt += 1
                 continue
             if response.status_code >= 400:
                 if response.status_code in _RETRYABLE_STATUS:
@@ -196,7 +208,6 @@ class TeacherClient:
             usage = data.get("usage") or {}
             self._count(usage.get("prompt_tokens", 0), usage.get("completion_tokens", 0))
             return (data["choices"][0]["message"].get("content") or "").strip()
-        raise AssertionError("unreachable")
 
     def _chat_anthropic(self, messages: list[dict], system: str | None, max_tokens: int) -> str:
         # Retry e backoff li fa l'SDK (429, 5xx, errori di rete).
@@ -258,6 +269,13 @@ class TeacherClient:
             JobErrorCode.teacher_unavailable,
             f"Il teacher {self._name} non risponde dopo {self.max_retries + 1} tentativi ({detail}).",
         )
+
+    def _wait_rate_limit(self, attempt: int, retry_after: str | None) -> None:
+        try:
+            requested = float(retry_after) if retry_after else 0.0
+        except ValueError:
+            requested = 0.0
+        time.sleep(max(requested, min(5 * 2**attempt, RATE_LIMIT_MAX_WAIT_SECONDS)) + random.random())
 
     def _wait(self, attempt: int, retry_after: str | None) -> None:
         try:

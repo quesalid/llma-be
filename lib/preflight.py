@@ -7,8 +7,9 @@
     fallire e a spiegare all'utente perché, prima che clicchi.
 """
 from lib.backends import EXECUTION_MODE
+from lib.backends.cloud import CloudConfig, cloud_not_configured_message
 from lib.capabilities import read_published_capabilities
-from lib.feasibility import Feasibility, check_local_feasibility
+from lib.feasibility import CloudPlacement, Feasibility, check_cloud_feasibility, check_local_feasibility
 from lib.model_catalog import StudentModel
 from lib.models import ComputeLocation, JobErrorCode, PipelinePhaseType
 from lib.runners.registry import runner_module_for
@@ -35,9 +36,7 @@ def check_location(
         )
 
     if location == ComputeLocation.cloud:
-        return Feasibility.rejected(
-            JobErrorCode.backend_not_available, "L'esecuzione in cloud non è ancora disponibile."
-        )
+        return _check_cloud(model, phase_type)
 
     # location None (export del Deployment) = macchina locale, come in
     # lib.backends.get_backend.
@@ -47,6 +46,27 @@ def check_location(
             JobErrorCode.no_local_runner, f"La fase {phase_type.value} non è ancora eseguibile in locale."
         )
     return feasibility
+
+
+def _check_cloud(model: StudentModel, phase_type: PipelinePhaseType) -> Feasibility:
+    if CloudConfig.from_env() is None:
+        return Feasibility.rejected(JobErrorCode.backend_not_available, cloud_not_configured_message())
+    placement = check_cloud_feasibility(model, phase_type)
+    if not isinstance(placement, CloudPlacement):
+        return placement
+    if runner_module_for(phase_type) is None:
+        return Feasibility.rejected(
+            JobErrorCode.no_local_runner, f"La fase {phase_type.value} non è ancora eseguibile."
+        )
+    return placement.feasibility
+
+
+def cloud_gpu_for(model: StudentModel | None, phase_type: PipelinePhaseType) -> str | None:
+    """La GPU cloud su cui girerebbe la fase (es. "NVIDIA L4"), per la stima mostrata all'utente."""
+    if model is None or CloudConfig.from_env() is None:
+        return None
+    placement = check_cloud_feasibility(model, phase_type)
+    return placement.flavor.gpu if isinstance(placement, CloudPlacement) else None
 
 
 def ensure_runnable(

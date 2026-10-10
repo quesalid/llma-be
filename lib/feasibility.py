@@ -137,3 +137,56 @@ def fits_in_free_vram(feasibility: Feasibility, capabilities: LocalCapabilities)
     return gpu is not None and feasibility.estimated_vram_gb is not None and (
         gpu.vramFreeGb >= feasibility.estimated_vram_gb
     )
+
+
+@dataclass(frozen=True)
+class CloudFlavor:
+    id: str
+    gpu: str
+    vram_gb: float
+
+
+# GPU del provider cloud (OVHcloud AI Training) in ordine di costo: per ogni
+# strategia, dalla più precisa, si prende la GPU più piccola che la regge.
+# La VRAM è quella dichiarata dall'API (/v1/capabilities/flavor).
+CLOUD_GPU_FLAVORS = (
+    CloudFlavor("l4-1-gpu", "NVIDIA L4", 24),
+    CloudFlavor("l40s-1-gpu", "NVIDIA L40S", 45),
+    CloudFlavor("h100-1-gpu", "NVIDIA H100", 80),
+)
+# Fasi senza GPU (RAG): bastano alcuni vCore.
+CLOUD_CPU_FLAVOR = CloudFlavor("ai1-1-cpu", "CPU", 0)
+CLOUD_CPU_COUNT = 4
+
+
+@dataclass
+class CloudPlacement:
+    flavor: CloudFlavor
+    count: int
+    feasibility: Feasibility
+
+
+def check_cloud_feasibility(model: StudentModel, phase_type: PipelinePhaseType) -> CloudPlacement | Feasibility:
+    """Dove eseguire la fase nel cloud (GPU e strategia), oppure il motivo
+    per cui non si può (Feasibility con ok False)."""
+    if phase_type == PipelinePhaseType.deployment:
+        # Il pacchetto (pesi fusi, GB) serve sulla macchina locale: fonderlo
+        # nel cloud vorrebbe dire solo scaricarlo dopo.
+        return Feasibility.rejected(
+            JobErrorCode.backend_not_available, "Il deployment si esegue sulla macchina locale, non in cloud."
+        )
+    if phase_type in PHASES_WITHOUT_GPU:
+        return CloudPlacement(CLOUD_CPU_FLAVOR, CLOUD_CPU_COUNT, Feasibility(ok=True))
+    required_gb = 0.0
+    for strategy in strategies_for(phase_type):
+        required_gb = estimate_vram_gb(model, strategy)
+        for flavor in CLOUD_GPU_FLAVORS:
+            if required_gb <= flavor.vram_gb:
+                return CloudPlacement(
+                    flavor, 1, Feasibility(ok=True, strategy=strategy.name, estimated_vram_gb=required_gb)
+                )
+    return Feasibility.rejected(
+        JobErrorCode.insufficient_vram,
+        f"Il modello {model.id} richiede ~{required_gb:g} GB di VRAM anche quantizzato a 4 bit: più della GPU "
+        f"cloud più grande ({CLOUD_GPU_FLAVORS[-1].vram_gb:g} GB).",
+    )

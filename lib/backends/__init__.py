@@ -2,7 +2,8 @@
     Backend di esecuzione dei job: "dove" gira il calcolo di una fase.
     La modalità si sceglie per processo con LLMA_EXECUTION_MODE:
     - "simulated" (default): nessun calcolo reale, per test e sviluppo senza GPU;
-    - "real": GPU locale o API cloud, secondo Job.location.
+    - "real": GPU locale o OVHcloud AI Training (lib.backends.cloud), secondo
+      Job.location.
 """
 import os
 from functools import cache
@@ -31,6 +32,16 @@ def _local_gpu() -> ExecutionBackend:
     return LocalGpuBackend()
 
 
+@cache
+def _cloud() -> ExecutionBackend:
+    from lib.backends.cloud import CloudBackend, CloudConfig, cloud_not_configured_message
+
+    config = CloudConfig.from_env()
+    if config is None:
+        return UnavailableBackend(cloud_not_configured_message())
+    return CloudBackend(config)
+
+
 def get_backend(location: ComputeLocation | None) -> ExecutionBackend:
     if EXECUTION_MODE == "simulated":
         return _simulated
@@ -40,7 +51,7 @@ def get_backend(location: ComputeLocation | None) -> ExecutionBackend:
     # location None (es. export del Deployment, che non chiede all'utente dove
     # eseguire) = macchina locale.
     if location == ComputeLocation.cloud:
-        return UnavailableBackend("Backend cloud non ancora implementato")
+        return _cloud()
     return _local_gpu()
 
 

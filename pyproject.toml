@@ -19,6 +19,7 @@ dependencies = [
     "huggingface_hub>=1.0",
     "anthropic>=1.0",
     "httpx>=0.28",
+    "boto3>=1.40",
 ]
 
 [project.optional-dependencies]

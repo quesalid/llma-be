@@ -7,7 +7,7 @@ from lib.model_catalog import student_model_for
 from lib.models import ComputeLocation, Pipeline, PipelinePhase, User
 from lib.pipelines import PhaseNotFoundError, PipelineNotFoundError, PipelineNotOwnedError
 from lib.plugins import get_plugin_for_phase
-from lib.preflight import check_location, feasibility_to_api
+from lib.preflight import check_location, cloud_gpu_for, feasibility_to_api
 
 
 async def get_phase_compute_estimate(
@@ -49,6 +49,7 @@ async def get_phase_compute_estimate(
         "localEstimatedVramGb": local.estimated_vram_gb,
         "localEstimatedMinutes": estimate.local_minutes,
         "cloudAvailable": cloud.ok,
+        "cloudGpu": cloud_gpu_for(model, phase.phaseType) if cloud.ok else None,
         "cloudUnavailableReason": feasibility_to_api(cloud),
         "cloudEstimatedMinutes": estimate.cloud_minutes,
         "cloudCostEstimate": estimate.cloud_cost,

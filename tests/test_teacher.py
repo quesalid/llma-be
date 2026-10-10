@@ -76,6 +76,27 @@ def test_retries_rate_limits_and_server_errors(sent):
     assert len(sent) == 4
 
 
+def test_rate_limits_are_waited_out_longer_than_other_errors(sent, monkeypatch):
+    waits = []
+    monkeypatch.setattr(teacher.time, "sleep", waits.append)
+    sent.replies = [reply(429)] * 6 + [ok_reply("finalmente")]
+
+    # max_retries vale per gli altri errori, non per i limiti di frequenza.
+    assert TeacherClient(MISTRAL, "k", max_retries=1).chat([{"role": "user", "content": "x"}]) == "finalmente"
+    assert len(sent) == 7
+    assert sum(waits) > 60  # abbastanza per un limite al minuto
+
+
+def test_rate_limit_gives_up_eventually(sent, monkeypatch):
+    monkeypatch.setattr(teacher.time, "sleep", lambda seconds: None)
+    sent.replies = [reply(429, {"message": "Rate limit exceeded"})] * (teacher.RATE_LIMIT_RETRIES + 1)
+
+    with pytest.raises(RunRejected) as raised:
+        TeacherClient(MISTRAL, "k").chat([{"role": "user", "content": "x"}])
+
+    assert raised.value.code == JobErrorCode.teacher_unavailable
+
+
 def test_rejected_key_is_not_retried(sent):
     sent.replies = [reply(401, {"message": "Unauthorized"})]
 

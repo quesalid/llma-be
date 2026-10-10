@@ -146,9 +146,13 @@ def enqueue_cancel_run(job: Job) -> None:
 
 @celery_app.task(name="lib.tasks.purge_run")
 def purge_run(job_id: str, external_run_id: str | None) -> None:
+    from lib.backends.cloud import purge_cloud_run
     from lib.backends.local_gpu import purge_run as purge_local_run
 
     purge_local_run(job_id, external_run_id)
+    # Anche i file nel bucket, se il job era girato in cloud (senza
+    # configurazione cloud non fa nulla).
+    purge_cloud_run(job_id, external_run_id)
 
 
 def enqueue_purge_run(job: Job) -> None:

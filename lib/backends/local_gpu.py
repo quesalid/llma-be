@@ -171,6 +171,12 @@ def _run_dir(job_id: str) -> Path:
     return _runs_dir() / job_id
 
 
+def run_dir_for(job_id: str) -> Path:
+    """La cartella locale dei file di un run (anche dei run cloud, che vi
+    scaricano risultati e log)."""
+    return _run_dir(job_id)
+
+
 def _detached_process_kwargs() -> dict:
     if sys.platform == "win32":
         # Nuovo process group: il Ctrl+C dato al worker non arriva al runner.
