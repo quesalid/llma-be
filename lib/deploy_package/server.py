@@ -23,6 +23,10 @@ from fastapi import FastAPI
 from pydantic import BaseModel
 from transformers import AutoModel, AutoModelForCausalLM, AutoModelForSequenceClassification, AutoTokenizer
 
+# Ricerca per parole chiave del RAG ibrido: lo stesso modulo della pipeline
+# (lib/runners/lexical.py), copiato nel pacchetto accanto a questo file.
+from lexical import BM25, reciprocal_rank_fusion
+
 ROOT = Path(__file__).resolve().parent
 MANIFEST = json.loads((ROOT / "deployment.json").read_text(encoding="utf-8"))
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
@@ -58,6 +62,8 @@ class Retriever:
             reranker_dir = ROOT / MANIFEST["rag"]["rerankerModelDir"]
             self.rerank_tokenizer = AutoTokenizer.from_pretrained(reranker_dir)
             self.reranker = AutoModelForSequenceClassification.from_pretrained(reranker_dir).to(DEVICE).eval()
+        # Indici costruiti prima della ricerca ibrida: solo embedding.
+        self.lexical = BM25([c["text"] for c in self.chunks]) if self.manifest.get("hybridSearch") else None
 
     @torch.no_grad()
     def retrieve(self, queries: list[str]) -> list[dict]:
@@ -72,11 +78,27 @@ class Retriever:
         vectors = torch.nn.functional.normalize((hidden * mask).sum(1) / mask.sum(1), dim=-1).float().cpu().numpy()
         similarity = self.embeddings @ vectors.T
         scores = np.where(similarity.max(axis=1) >= self.manifest.get("minSimilarity", 0), similarity.mean(axis=1), -np.inf)
-        top = [int(i) for i in np.argsort(-scores)[: RERANK_CANDIDATES if self.reranker else self.manifest["topK"]]]
+        limit = RERANK_CANDIDATES if self.reranker else self.manifest["topK"]
+        if self.lexical is not None:
+            # La fusione dei due ordini ha senso solo su liste abbastanza lunghe.
+            limit = max(limit, 20, 4 * self.manifest["topK"])
+        top = [int(i) for i in np.argsort(-scores)[:limit]]
         top = [i for i in top if scores[i] > -np.inf]
+        if self.lexical is not None:
+            # Ibrida, come nella pipeline (lib/runners/rag_index.py): ai più
+            # simili per significato si aggiungono i brani con le stesse
+            # parole delle query, in un solo ordine per posizione nei due.
+            words = np.mean([self.lexical.scores(query) for query in queries], axis=0)
+            lexical = [int(i) for i in np.argsort(-words)[:limit] if words[i] > 0]
+            top = reciprocal_rank_fusion([top, lexical])[:limit]
         if self.reranker and top:
             relevance = np.mean([self.rerank(query, [self.chunks[i]["text"] for i in top]) for query in queries], axis=0)
-            top = [top[i] for i in np.argsort(-relevance)]
+            reranked = [top[i] for i in np.argsort(-relevance)]
+            # Con la ricerca ibrida l'ordine del reranker si combina con quello
+            # ibrido invece di sostituirlo, come nella pipeline: da solo
+            # predilige i brani brevi domanda/risposta e può scartare la
+            # sezione che contiene proprio i termini della domanda.
+            top = reciprocal_rank_fusion([reranked, top]) if self.lexical is not None else reranked
         return [self.chunks[i] for i in top[: self.manifest["topK"]]]
 
     @torch.no_grad()

@@ -96,7 +96,7 @@ def _run(ctx: RunContext) -> None:
             "Nessun documento da cui generare esempi: la distillazione usa i PDF con testo, i .txt e i .md del corpus.",
         )
     tokenizer = AutoTokenizer.from_pretrained(download_model(spec.model.hf_repo))
-    chunks = build_chunks(tokenizer, documents, CHUNK_TOKENS, CHUNK_OVERLAP)
+    chunks = build_chunks(tokenizer, documents, CHUNK_TOKENS, CHUNK_OVERLAP, mode="finestra")
 
     temperature = float(config.get("teacher_temperature", 0.9))
     synthetic_path = ctx.run_dir / SYNTHETIC_FILE

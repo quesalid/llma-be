@@ -66,6 +66,8 @@ def run(ctx: RunContext) -> None:
         rag = _add_rag(package, spec.input_index, lambda share, message: ctx.report_progress(55 + 30 * share, message))
         for name in ("server.py", "requirements.txt", "Dockerfile", "client_example.py"):
             shutil.copyfile(PACKAGE_TEMPLATE / name, package / name)
+        # La ricerca per parole chiave del RAG ibrido: lo stesso codice della pipeline.
+        shutil.copyfile(Path(__file__).with_name("lexical.py"), package / "lexical.py")
 
     name = f"{spec.pipeline_id}-agent"
     manifest = {

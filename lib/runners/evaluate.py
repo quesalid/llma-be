@@ -45,6 +45,7 @@ from lib.runners.sft_data import conversation_from_record, is_benchmark_file, lo
 from lib.teacher import teacher_budget_eur, teacher_client_from_spec
 
 SEED = 42
+PASSAGE_LOG_CHARS = 400
 MAX_NEW_TOKENS = 128
 WIN_RATE_TARGET = 0.6
 CALIBRATION_TARGET = 0.10
@@ -117,10 +118,14 @@ def _run(ctx: RunContext) -> None:
         ctx.report_progress(6, "caricamento dell'indice RAG")
         retriever = Retriever(VectorIndex.load(Path(spec.input_index["path"])))
 
-    def retrieve(question: str) -> list[str] | None:
+    def retrieved_chunks(question: str):
         if retriever is None:
             return None
-        return [retriever.index.chunks[i].text for i, _ in retriever.retrieve(question, retriever.index.manifest["topK"])]
+        return [retriever.index.chunks[i] for i, _ in retriever.retrieve(question, retriever.index.manifest["topK"])]
+
+    def retrieve(question: str) -> list[str] | None:
+        chunks = retrieved_chunks(question)
+        return None if chunks is None else [chunk.text for chunk in chunks]
 
     if judge is not None and not unanswerable:
         ctx.report_progress(7, "domande senza risposta per l'astensione")
@@ -135,7 +140,8 @@ def _run(ctx: RunContext) -> None:
     total = len(answerable) + len(unanswerable)
     for number, item in enumerate([*answerable, *unanswerable], start=1):
         ctx.report_progress(8 + 88 * (number - 1) / total, f"domanda {number}/{total}")
-        passages = retrieve(item.question)
+        chunks = retrieved_chunks(item.question)
+        passages = None if chunks is None else [chunk.text for chunk in chunks]
         answer, confidence = generate(model, tokenizer, with_context(item.messages, passages))
         grade = judge.grade(item.question, answer, item.expected, passages) if judge else None
         result = {
@@ -145,6 +151,10 @@ def _run(ctx: RunContext) -> None:
             "answer": answer,
             "confidence": confidence,
             "retrieved": len(passages or []),
+            # Per capire un errore: quali brani ha ricevuto il modello.
+            "passages": [
+                {"source": c.source, "section": c.section, "text": c.text[:PASSAGE_LOG_CHARS]} for c in chunks or []
+            ],
             "abstained": grade.abstained if grade else None,
             "faithful": grade.faithful if grade else None,
             "judgeReason": grade.reason if grade else None,

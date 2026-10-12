@@ -32,6 +32,9 @@ class Chunk:
     id: int
     source: str
     text: str
+    # Il percorso dei titoli della sezione da cui viene (chunk_mode "sezioni",
+    # vedi lib.runners.rag_sections); vuoto per i frammenti a finestra.
+    section: str = ""
 
 
 @dataclass

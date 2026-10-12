@@ -22,6 +22,7 @@ import torch
 from transformers import AutoModel, AutoModelForSequenceClassification, AutoTokenizer
 
 from lib.runners.hf_download import download_model
+from lib.runners.lexical import BM25, reciprocal_rank_fusion
 from lib.runners.rag_documents import Chunk  # noqa: F401  (riesportato)
 
 # Multilingue (italiano compreso) e abbastanza piccoli da girare anche su CPU.
@@ -31,6 +32,9 @@ MAX_TOKENS = 512
 RERANK_BATCH = 8
 # Candidati recuperati per similarità e poi riordinati dal reranker.
 RERANK_CANDIDATES = 50
+# Candidati per lato nella ricerca ibrida (senza reranker si prenderebbero solo k).
+HYBRID_POOL_MIN = 20
+HYBRID_POOL_FACTOR = 4
 
 
 def embedding_model_id() -> str:
@@ -151,6 +155,8 @@ class Retriever:
         self.reranker = reranker
         if self.reranker is None and index.manifest.get("reranking"):
             self.reranker = Reranker(index.manifest["rerankerModel"])
+        # Indici costruiti prima della ricerca ibrida: solo embedding.
+        self.lexical = BM25([c.text for c in index.chunks]) if index.manifest.get("hybridSearch") else None
 
     def retrieve(
         self, query: str, k: int, apply_threshold: bool = True, rerank_candidates: int = RERANK_CANDIDATES
@@ -161,12 +167,34 @@ class Retriever:
         rerank_candidates: quanti frammenti, tra i più simili, il reranker
         riordina (è la parte lenta, soprattutto su CPU)."""
         query_vector = self.embedder.embed([query], kind="query")[0]
-        candidates = self.index.search(query_vector, max(k, rerank_candidates) if self.reranker else k)
+        pool = max(k, rerank_candidates) if self.reranker else k
+        if self.lexical is not None:
+            # La fusione dei due ordini ha senso solo su liste abbastanza lunghe.
+            pool = max(pool, HYBRID_POOL_MIN, HYBRID_POOL_FACTOR * k)
+        candidates = self.index.search(query_vector, pool)
         if apply_threshold:
             threshold = float(self.index.manifest.get("minSimilarity", 0))
             candidates = [(i, s) for i, s in candidates if s >= threshold]
+        if self.lexical is not None:
+            # Ibrida: ai più simili per significato si aggiungono i brani con
+            # le stesse parole della domanda (anche sotto la soglia: hanno
+            # termini in comune), in un solo ordine per posizione nei due.
+            similarity = dict(candidates)
+            lexical = self.lexical.top(query, pool)
+            fused = reciprocal_rank_fusion([[i for i, _ in candidates], lexical])
+            all_scores = self.index.embeddings @ query_vector
+            candidates = [(i, similarity.get(i, float(all_scores[i]))) for i in fused][:pool]
         if self.reranker and candidates:
             rerank_scores = self.reranker.scores(query, [self.index.chunks[i].text for i, _ in candidates])
             order = np.argsort(-np.array(rerank_scores))
-            candidates = [candidates[i] for i in order]
+            reranked = [candidates[i] for i in order]
+            if self.lexical is not None:
+                # Il reranker da solo predilige i brani brevi in forma di
+                # domanda e risposta e può scartare la sezione che contiene
+                # proprio i termini della domanda: il suo ordine si combina con
+                # quello della ricerca ibrida invece di sostituirlo.
+                by_id = dict(candidates)
+                fused = reciprocal_rank_fusion([[i for i, _ in reranked], [i for i, _ in candidates]])
+                reranked = [(i, by_id[i]) for i in fused]
+            candidates = reranked
         return candidates[:k]

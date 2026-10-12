@@ -185,6 +185,9 @@ class MetricType(str, enum.Enum):
     # totale richiesto e spesa stimata del teacher.
     synthetic_pairs = "synthetic_pairs"
     teacher_cost = "teacher_cost"
+    # RAG (lib.runners.rag_build): domande del benchmark per cui tra i brani
+    # recuperati c'è quello con la risposta attesa.
+    benchmark_recall = "benchmark_recall"
 
 
 class ThresholdStatus(str, enum.Enum):

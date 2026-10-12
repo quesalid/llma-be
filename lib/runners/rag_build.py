@@ -3,26 +3,35 @@
     corpus (vedi lib.runners.rag_index), che le fasi successive useranno per
     recuperare il contesto delle risposte.
 
-    - Parametri dalla configurazione della fase: chunk_size e chunk_overlap
-      (in token del modello di embedding), top_k, reranking_enabled
-      ("active"/"inactive"), min_similarity_threshold. Gli ultimi tre non
-      cambiano l'indice: vanno nel manifest e valgono a ogni interrogazione.
+    - Parametri dalla configurazione della fase: chunk_mode ("sezioni": un
+      brano per sezione del documento, vedi lib.runners.rag_sections;
+      "finestra": finestre di chunk_size token), chunk_size (in token del
+      modello di embedding: la lunghezza delle finestre, o la lunghezza
+      massima di un brano di sezione) e chunk_overlap (solo per le finestre),
+      top_k, reranking_enabled ("active"/"inactive"), hybrid_search
+      ("active": parole chiave BM25 insieme agli embedding, vedi
+      lib.runners.lexical), min_similarity_threshold. Gli ultimi quattro non
+      cambiano i brani: vanno nel manifest e valgono a ogni interrogazione.
     - Non usa il modello student né richiede una GPU: gira anche su CPU.
-    - Risultato: l'indice in run_dir/index (PipelinePhase.outputIndex) e la
-      metrica recall@10, provvisoria: misurata con domande ricavate dai
-      frammenti stessi (una frase del frammento deve riportarlo tra i primi
-      10), quindi ottimistica. La faithfulness, che richiede di generare
-      risposte e giudicarle, arriverà con la fase di valutazione.
+    - Risultato: l'indice in run_dir/index (PipelinePhase.outputIndex) e due
+      misure del recupero: recall@10 con domande ricavate dai frammenti stessi
+      (una frase del frammento deve riportarlo tra i primi 10: ottimistica) e,
+      se il corpus ha un benchmark, il recall sulle sue domande con risposta
+      (tra i primi top_k c'è un brano che contiene la risposta attesa?), più
+      vicino a come l'agente verrà interrogato.
     - Pausa/ripresa: l'indicizzazione riparte da capo (dura pochi minuti).
 """
+import json
 from datetime import datetime, timezone
 
 from lib.backends.errors import RunRejected
 from lib.corpus_storage import get_corpus_storage
 from lib.models import JobErrorCode, MetricType, ThresholdStatus
+from lib.runners.answer_scoring import is_correct
 from lib.runners.context import RunContext
 from lib.runners.rag_documents import Document, extract_documents, sample_probes, token_windows
-from lib.runners.sft_data import is_benchmark_file
+from lib.runners.rag_sections import split_paragraphs, split_sections
+from lib.runners.sft_data import conversation_from_record, is_benchmark_file
 from lib.runners.rag_index import (
     MAX_TOKENS,
     Chunk,
@@ -38,6 +47,9 @@ RECALL_K = 10
 PROBE_SAMPLE_SIZE = 50
 RECALL_TARGET = 0.85
 RECALL_MIN = 0.70
+BENCHMARK_RECALL_TARGET = 0.95
+BENCHMARK_RECALL_MIN = 0.80
+CHUNK_MODES = ("sezioni", "finestra")
 # Margine per il prefisso "passage: " e i token speciali, entro il limite
 # del modello di embedding: un frammento più lungo verrebbe troncato.
 CHUNK_TOKEN_MARGIN = 16
@@ -48,12 +60,17 @@ def run(ctx: RunContext) -> None:
     config = spec.config
     chunk_size = min(int(config.get("chunk_size", 512)), MAX_TOKENS - CHUNK_TOKEN_MARGIN)
     chunk_overlap = min(int(config.get("chunk_overlap", 50)), chunk_size // 2)
+    chunk_mode = str(config.get("chunk_mode", "sezioni"))
+    if chunk_mode not in CHUNK_MODES:
+        chunk_mode = "sezioni"
     reranking = str(config.get("reranking_enabled", "active")) == "active"
+    hybrid = str(config.get("hybrid_search", "active")) == "active"
 
     ctx.report_progress(1, "estrazione del testo dai documenti")
     # Il benchmark della valutazione resta fuori dall'indice: altrimenti le
     # risposte attese finirebbero nel contesto recuperato.
-    corpus_files = [p for p in get_corpus_storage().local_files(spec.pipeline_id) if not is_benchmark_file(p)]
+    all_files = get_corpus_storage().local_files(spec.pipeline_id)
+    corpus_files = [p for p in all_files if not is_benchmark_file(p)]
     documents, skipped = extract_documents(corpus_files)
     if skipped:
         print(f"File senza testo indicizzabile, saltati: {', '.join(skipped)}", flush=True)
@@ -66,7 +83,8 @@ def run(ctx: RunContext) -> None:
     ctx.report_progress(4, "caricamento del modello di embedding")
     embedding_model = embedding_model_id()
     embedder = Embedder(embedding_model)
-    chunks = build_chunks(embedder.tokenizer, documents, chunk_size, chunk_overlap)
+    chunks = build_chunks(embedder.tokenizer, documents, chunk_size, chunk_overlap, chunk_mode)
+    print(f"{len(chunks)} brani ({chunk_mode}), ricerca {'ibrida' if hybrid else 'solo embedding'}", flush=True)
 
     ctx.report_progress(10, f"embedding di {len(chunks)} frammenti")
     embeddings = embedder.embed(
@@ -81,6 +99,8 @@ def run(ctx: RunContext) -> None:
             "embeddingModel": embedding_model,
             "rerankerModel": reranker_model_id() if reranking else None,
             "reranking": reranking,
+            "hybridSearch": hybrid,
+            "chunkMode": chunk_mode,
             "topK": int(config.get("top_k", 5)),
             "minSimilarity": float(config.get("min_similarity_threshold", 0.7)),
             "chunkSize": chunk_size,
@@ -92,13 +112,22 @@ def run(ctx: RunContext) -> None:
 
     ctx.report_progress(82, "misura del recupero")
     reranker = Reranker(reranker_model_id()) if reranking else None
-    recall = measure_recall(Retriever(index, embedder, reranker), chunks)
+    retriever = Retriever(index, embedder, reranker)
+    recall = measure_recall(retriever, chunks)
+    metrics = [recall_metric(recall)] if recall is not None else []
+    benchmark = benchmark_questions(all_files)
+    if benchmark:
+        ctx.report_progress(90, f"recupero sulle {len(benchmark)} domande del benchmark")
+        found, mrr = measure_benchmark_recall(retriever, benchmark, index.manifest["topK"])
+        print(f"Benchmark: risposta tra i primi {index.manifest['topK']} brani nel {found:.0%} delle domande, "
+              f"MRR {mrr:.2f}", flush=True)
+        metrics.append(benchmark_recall_metric(found, index.manifest["topK"]))
 
     ctx.report_progress(95, "salvataggio dell'indice")
     index_dir = ctx.run_dir / "index"
     index.save(index_dir)
     ctx.set_outputs(
-        metrics=[recall_metric(recall)] if recall is not None else [],
+        metrics=metrics,
         index={
             "kind": "vector_index",
             "path": str(index_dir.resolve()),
@@ -109,19 +138,99 @@ def run(ctx: RunContext) -> None:
     )
 
 
-def build_chunks(tokenizer, documents: list[Document], chunk_size: int, chunk_overlap: int) -> list[Chunk]:
-    """Frammenti di chunk_size token, ritagliati dal testo originale tramite
-    le posizioni dei token: decodificare i token invece lo altererebbe (i
-    tokenizer "uncased" tolgono maiuscole e accenti, altri cambiano gli spazi),
-    e il frammento è ciò che finirà nel contesto delle risposte."""
-    chunks = []
+def build_chunks(
+    tokenizer, documents: list[Document], chunk_size: int, chunk_overlap: int, mode: str = "finestra"
+) -> list[Chunk]:
+    """I brani dei documenti.
+    - "finestra": frammenti di chunk_size token che si sovrappongono di
+      chunk_overlap;
+    - "sezioni": un brano per sezione (rag_sections), con il percorso dei
+      titoli in testa; una sezione più lunga di chunk_size si divide per
+      paragrafi, un paragrafo troppo lungo a finestre. Le conversazioni dei
+      .jsonl (una per documento) restano un brano ciascuna.
+    I testi si ritagliano dall'originale tramite le posizioni dei token:
+    decodificare i token lo altererebbe (i tokenizer "uncased" tolgono
+    maiuscole e accenti, altri cambiano gli spazi), e il brano è ciò che
+    finirà nel contesto delle risposte."""
+    chunks: list[Chunk] = []
+
+    def add(source: str, text: str, section: str = "") -> None:
+        if text.strip():
+            chunks.append(Chunk(id=len(chunks), source=source, text=text.strip(), section=section))
+
+    def windows(text: str) -> list[str]:
+        offsets = tokenizer(text, add_special_tokens=False, return_offsets_mapping=True)["offset_mapping"]
+        return [text[offsets[s][0] : offsets[e - 1][1]] for s, e in token_windows(len(offsets), chunk_size, chunk_overlap)]
+
+    def length(text: str) -> int:
+        return len(tokenizer(text, add_special_tokens=False)["input_ids"])
+
     for document in documents:
-        offsets = tokenizer(document.text, add_special_tokens=False, return_offsets_mapping=True)["offset_mapping"]
-        for start, end in token_windows(len(offsets), chunk_size, chunk_overlap):
-            text = document.text[offsets[start][0] : offsets[end - 1][1]].strip()
-            if text:
-                chunks.append(Chunk(id=len(chunks), source=document.source, text=text))
+        if mode != "sezioni" or "#" in document.source:  # finestre, o una conversazione di un .jsonl
+            for text in windows(document.text):
+                add(document.source, text)
+            continue
+        for section in split_sections(document.text):
+            prefix = f"{section.path}\n" if section.titles else ""
+            if length(section.with_path()) <= chunk_size:
+                add(document.source, section.with_path(), section.path)
+                continue
+            # Sezione troppo lunga: paragrafi raggruppati fino a chunk_size,
+            # ciascun brano con il percorso dei titoli.
+            budget = chunk_size - length(prefix)
+            group: list[str] = []
+            for paragraph in split_paragraphs(section.text):
+                if length(paragraph) > budget:
+                    if group:
+                        add(document.source, prefix + "\n".join(group), section.path)
+                        group = []
+                    for piece in windows(paragraph):
+                        add(document.source, prefix + piece, section.path)
+                    continue
+                if group and length("\n".join([*group, paragraph])) > budget:
+                    add(document.source, prefix + "\n".join(group), section.path)
+                    group = []
+                group.append(paragraph)
+            if group:
+                add(document.source, prefix + "\n".join(group), section.path)
     return chunks
+
+
+def benchmark_questions(corpus_files) -> list[tuple[str, str]]:
+    """(domanda, risposta attesa) delle domande con risposta del benchmark,
+    se il corpus ne ha uno (vedi lib.runners.evaluate.load_benchmark)."""
+    items = []
+    for path in [p for p in corpus_files if is_benchmark_file(p)]:
+        for line in path.read_text(encoding="utf-8").splitlines():
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(record, dict) or record.get("unanswerable"):
+                continue
+            conversation = conversation_from_record(record)
+            if conversation is None:
+                continue
+            last = max(i for i, m in enumerate(conversation) if m["role"] == "assistant")
+            question = next(m["content"] for m in reversed(conversation[:last]) if m["role"] == "user")
+            items.append((question, conversation[last]["content"]))
+    return items
+
+
+def measure_benchmark_recall(retriever: Retriever, items: list[tuple[str, str]], k: int) -> tuple[float, float]:
+    """(quota di domande con un brano che contiene la risposta tra i primi k,
+    MRR: media di 1/posizione del primo di questi brani). "Contiene la
+    risposta" = preso come risposta, sarebbe giudicato corretto
+    (lib.runners.answer_scoring.is_correct: tutti i dati critici)."""
+    found, reciprocal = 0, 0.0
+    for question, expected in items:
+        retrieved = retriever.retrieve(question, k)
+        for position, (i, _) in enumerate(retrieved, start=1):
+            if is_correct(retriever.index.chunks[i].text, expected, question):
+                found += 1
+                reciprocal += 1 / position
+                break
+    return found / len(items), reciprocal / len(items)
 
 
 def measure_recall(retriever: Retriever, chunks: list[Chunk]) -> float | None:
@@ -139,6 +248,20 @@ def measure_recall(retriever: Retriever, chunks: list[Chunk]) -> float | None:
         if any(sentence in " ".join(chunks[i].text.split()) for i, _ in retrieved):
             hits += 1
     return hits / len(probes)
+
+
+def benchmark_recall_metric(found: float, k: int) -> dict:
+    if found >= BENCHMARK_RECALL_TARGET:
+        status = ThresholdStatus.above
+    elif found >= BENCHMARK_RECALL_MIN:
+        status = ThresholdStatus.at_limit
+    else:
+        status = ThresholdStatus.below
+    return {
+        "type": MetricType.benchmark_recall.value,
+        "value": f"{found:.0%} (primi {k})",
+        "thresholdStatus": status.value,
+    }
 
 
 def recall_metric(recall: float) -> dict:
