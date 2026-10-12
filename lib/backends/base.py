@@ -68,6 +68,9 @@ class RunOutputs:
     # Spesa del run verso servizi a pagamento, in euro (es. il teacher della
     # distillazione): diventa PipelinePhase.cloudCostIncurred.
     cost: float | None = None
+    # Rapporto strutturato (PipelinePhase.report), per i run il cui risultato
+    # non si riduce a metriche.
+    report: dict | None = None
 
 
 class ExecutionBackend(ABC):

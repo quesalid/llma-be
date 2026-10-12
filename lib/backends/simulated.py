@@ -1,5 +1,5 @@
 from lib.backends.base import ExecutionBackend, RunOutputs, RunSpec, RunState, RunStatus
-from lib.backends.fake_metrics import generate_deployment_artifacts, generate_fake_metrics
+from lib.backends.fake_metrics import generate_deployment_artifacts, generate_fake_metrics, generate_fake_trial_report
 from lib.models import Job, PipelinePhaseType
 
 JOB_PROGRESS_INCREMENT = 20
@@ -28,4 +28,6 @@ class SimulatedBackend(ExecutionBackend):
     def collect_outputs(self, job: Job, spec: RunSpec) -> RunOutputs:
         if spec.phase_type == PipelinePhaseType.deployment:
             return RunOutputs(artifacts=generate_deployment_artifacts(spec.deployment_format))
+        if spec.phase_type == PipelinePhaseType.student_trial:
+            return RunOutputs(report=generate_fake_trial_report(spec.config.get("candidates", [])))
         return RunOutputs(metrics=generate_fake_metrics(spec.phase_type))

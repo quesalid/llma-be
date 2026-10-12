@@ -27,6 +27,7 @@ class RunContext:
         model: dict | None = None,
         index: dict | None = None,
         cost: float | None = None,
+        report: dict | None = None,
     ) -> None:
         write_json_atomic(
             self.run_dir / OUTPUTS_FILE,
@@ -36,5 +37,6 @@ class RunContext:
                 "model": model,
                 "index": index,
                 "cost": cost,
+                "report": report,
             },
         )

@@ -103,5 +103,7 @@ def test_delete_stops_live_runs_purges_their_files_and_removes_all_jobs(session_
 
     assert remaining == []
     assert sorted(j.id for j in enqueued["cancel"]) == ["just-paused", "queued", "running"]
-    # Cartelle dei run (adapter, checkpoint) su tutti i job locali, anche conclusi.
-    assert sorted(j.id for j in enqueued["purge"]) == ["done", "just-paused", "old-archived", "queued", "running"]
+    # File dei run (adapter, checkpoint, bucket cloud) di tutti i job, anche conclusi.
+    assert sorted(j.id for j in enqueued["purge"]) == [
+        "done", "in-cloud", "just-paused", "old-archived", "queued", "running"
+    ]

@@ -1,0 +1,1 @@
+import{at as u,au as t,u as e}from"./C1HwXf3l.js";function c(n){throw new Error("https://svelte.dev/e/lifecycle_outside_component")}function f(n){t===null&&c(),u(()=>{const o=e(n);if(typeof o=="function")return o})}function r(n){t===null&&c(),f(()=>()=>e(n))}export{r as a,f as o};

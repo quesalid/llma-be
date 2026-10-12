@@ -12,6 +12,7 @@ from lib.models import (
     MergeStatus,
     MetricType,
     ModelClass,
+    PIPELINE_PHASES,
     Pipeline,
     PipelinePhase,
     PipelinePhaseStatus,
@@ -277,7 +278,7 @@ async def delete_member(db: AsyncSession, user: User, pipeline_id: str, member_i
 
 
 def _cost_for_phase_index(phase_index: int) -> float:
-    phase_type = list(PipelinePhaseType)[phase_index]
+    phase_type = PIPELINE_PHASES[phase_index]
     return _PHASE_COST_BY_TYPE.get(phase_type, _DEFAULT_PHASE_COST)
 
 

@@ -255,7 +255,9 @@ async def build_deployment_certificate(db: AsyncSession, user: User, pipeline_id
         raise PipelineNotOwnedError(pipeline_id)
 
     phases_result = await db.execute(
-        select(PipelinePhase).where(PipelinePhase.pipeline == pipeline_id).order_by(PipelinePhase.index)
+        select(PipelinePhase)
+        .where(PipelinePhase.pipeline == pipeline_id, PipelinePhase.index >= 0)
+        .order_by(PipelinePhase.index)
     )
     phases = list(phases_result.scalars().all())
 

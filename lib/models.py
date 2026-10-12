@@ -30,6 +30,15 @@ class PipelinePhaseType(str, enum.Enum):
     guardrails = "guardrails"
     population = "population"
     deployment = "deployment"
+    # Analisi preliminare (indice -1, fuori dalle 9 fasi): prova rapida dei
+    # modelli student candidati prima della distillazione (lib.student_trial).
+    student_trial = "student_trial"
+
+
+# Le fasi di ogni pipeline, nell'ordine: l'indice di una fase è la sua
+# posizione qui. student_trial non ne fa parte.
+PIPELINE_PHASES = tuple(t for t in PipelinePhaseType if t != PipelinePhaseType.student_trial)
+STUDENT_TRIAL_PHASE_INDEX = -1
 
 
 class MergeStatus(str, enum.Enum):
@@ -231,6 +240,7 @@ class PluginType(str, enum.Enum):
     guardrails = "guardrails"
     population = "population"
     deployment = "deployment"
+    student_trial = "student_trial"
 
 
 class ComputeLocation(str, enum.Enum):
@@ -333,6 +343,9 @@ class PipelinePhase(Base):
     # L'indice vettoriale prodotto dalla fase RAG: {kind: "vector_index",
     # path, embeddingModel, chunks, jobId}. Azzerato come outputModel.
     outputIndex: Mapped[dict | None] = mapped_column(JSON, default=None)
+    # Il rapporto strutturato di un run che non si riduce a metriche (es. il
+    # confronto dei candidati della prova rapida dello student).
+    report: Mapped[dict | None] = mapped_column(JSON, default=None)
     # Valorizzato quando la fase raggiunge 'gate_passed'/'completed' (vedi
     # PhasePlugin.finalize e lib.population._finalize_merge). Usato dal
     # certificato di deployment per mostrare quando ogni fase è stata eseguita.

@@ -91,7 +91,7 @@ class FakeClient:
 def env(tmp_path, monkeypatch):
     monkeypatch.setenv("LLMA_RUNS_DIR", str(tmp_path / "runs"))
     monkeypatch.setenv("CORPUS_STORAGE_LOCAL_ROOT", str(tmp_path / "corpus"))
-    monkeypatch.setenv("LLMA_LOCAL_RUNNER", "dummy")
+    monkeypatch.setenv("LLMA_LOCAL_RUNNER", "off")
     monkeypatch.setenv("TEACHER_API_KEY_ENCRYPTION_KEY", "chiave-di-cifratura")
     monkeypatch.setenv("LLMA_SFT_MAX_LENGTH", "1024")
     monkeypatch.setenv("LLMA_CLOUD_MAX_MINUTES", "180")
@@ -142,6 +142,15 @@ def test_submit_uploads_the_run_and_starts_a_job_on_the_smallest_gpu_that_fits(e
     # Le credenziali del cloud restano sulla macchina locale.
     assert not any(name.startswith("OVH_") for name in env_vars)
     assert client.datastores == ["llma-s3"]
+
+
+def test_dummy_runner_phases_run_on_a_single_cpu(env, monkeypatch):
+    monkeypatch.setenv("LLMA_LOCAL_RUNNER", "dummy_fallback")
+    client = FakeClient()
+
+    CloudBackend(CONFIG, client, FakeStore()).submit(Job(id="J"), spec(env, PipelinePhaseType.rlhf_dpo))
+
+    assert client.jobs[0]["resources"] == {"flavor": "ai1-1-cpu", "flavorCount": 1}
 
 
 def test_job_duration_is_capped_by_the_pipeline_budget(env):
@@ -267,3 +276,14 @@ def test_job_command_reports_a_failed_dependency_install():
     assert "pip install" in command and "requirements-runner.txt" in command
     assert '"code": "dependency_missing"' in command
     assert command.strip().endswith("tee -a runner.log")
+
+
+def test_feasibility_does_not_need_redis():
+    # I runner nei job cloud la importano, e lì redis (lib.capabilities) non c'è.
+    import subprocess
+    import sys
+
+    code = "import sys, lib.feasibility; print('lib.capabilities' in sys.modules, 'redis' in sys.modules)"
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+
+    assert out.stdout.split() == ["False", "False"]

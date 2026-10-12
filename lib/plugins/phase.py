@@ -47,6 +47,7 @@ class PhasePlugin(Plugin):
         phase.completedAt = datetime.now(timezone.utc)
         phase.outputModel = outputs.model
         phase.outputIndex = outputs.index
+        phase.report = outputs.report
         if outputs.cost is not None:
             phase.cloudCostIncurred = round(outputs.cost, 2)
         if self._has_gate:

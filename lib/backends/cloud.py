@@ -35,7 +35,7 @@ from lib.backends.local_gpu import run_dir_for
 from lib.cloud.object_store import ObjectStore
 from lib.cloud.ovh_ai import OvhAiClient
 from lib.corpus_storage import get_corpus_storage
-from lib.feasibility import CloudPlacement, check_cloud_feasibility
+from lib.feasibility import CLOUD_CPU_FLAVOR, CloudPlacement, Feasibility, check_cloud_feasibility
 from lib.models import Job, JobErrorCode
 from lib.runners.files import OUTPUTS_FILE, SPEC_FILE, STATUS_FILE, read_json, spec_to_dict, write_json_atomic
 from lib.runners.registry import runner_module_for
@@ -52,6 +52,7 @@ PYTHON_USER_BASE = "/tmp/llma-pyuser"
 REMOTE_LOG = "runner.log"
 CLOUD_STATE_FILE = "cloud.json"
 DEFAULT_IMAGE = "pytorch/pytorch:2.14.1-cuda12.6-cudnn9-runtime"
+DUMMY_RUNNER = "lib.runners.dummy"
 DEFAULT_DATASTORE_ALIAS = "llma-s3"
 DEFAULT_MAX_MINUTES = 180
 MIN_MINUTES = 15
@@ -130,8 +131,13 @@ class CloudBackend(ExecutionBackend):
         placement = check_cloud_feasibility(spec.model, spec.phase_type)
         if not isinstance(placement, CloudPlacement):
             raise RunRejected(placement.code, placement.message)
-        if runner_module_for(spec.phase_type) is None:
+        runner = runner_module_for(spec.phase_type)
+        if runner is None:
             raise RunRejected(JobErrorCode.no_local_runner, f"Nessun runner per la fase {spec.phase_type.value}")
+        if runner == DUMMY_RUNNER:
+            # Il runner finto (fasi senza runner reale, LLMA_LOCAL_RUNNER=dummy*)
+            # aspetta e basta: una GPU sarebbe solo una spesa.
+            placement = CloudPlacement(CLOUD_CPU_FLAVOR, 1, Feasibility(ok=True))
         timeout_seconds = self._timeout_seconds(placement, spec)
         self._ensure_datastore()
 
@@ -221,6 +227,7 @@ class CloudBackend(ExecutionBackend):
             model=outputs.get("model"),
             index=outputs.get("index"),
             cost=round((outputs.get("cost") or 0) + gpu_cost, 4),
+            report=outputs.get("report"),
         )
 
     # --- dettagli -------------------------------------------------------------

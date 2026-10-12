@@ -5,6 +5,7 @@
 from lib.models import PipelinePhaseType, PluginType
 from lib.plugins.base import ComputeEstimate, Plugin, ValidationResult
 from lib.plugins.phase import PhasePlugin
+from lib.plugins.student_trial import StudentTrialPlugin
 
 # Mappa PipelinePhaseType -> PluginType per sapere quale plugin lanciare per
 # ogni fase (vedi PHASE_TO_PLUGIN in $lib/domain/job.ts del frontend).
@@ -18,6 +19,7 @@ PHASE_TO_PLUGIN: dict[PipelinePhaseType, PluginType] = {
     PipelinePhaseType.guardrails: PluginType.guardrails,
     PipelinePhaseType.population: PluginType.population,
     PipelinePhaseType.deployment: PluginType.deployment,
+    PipelinePhaseType.student_trial: PluginType.student_trial,
 }
 
 # Un'istanza PhasePlugin per fase, con metadati e stime dal documento
@@ -96,6 +98,14 @@ PLUGIN_REGISTRY: dict[PluginType, Plugin] = {
         cloud_minutes=10,
         cloud_cost=3.0,
         has_gate=False,
+    ),
+    PluginType.student_trial: StudentTrialPlugin(
+        plugin_id="student_trial",
+        display_name="Analisi preliminare",
+        description="Prova rapida dei modelli student candidati sul benchmark, con RAG e senza addestramento.",
+        local_minutes=60,
+        cloud_minutes=25,
+        cloud_cost=0.8,
     ),
 }
 

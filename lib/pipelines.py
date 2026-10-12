@@ -11,12 +11,12 @@ from lib.crypto import encrypt_secret
 from lib.execution import may_have_live_run
 from lib.models import (
     AgentModelTier,
-    ComputeLocation,
     Criticality,
     Job,
     MergeStatus,
     ModelClass,
     PhaseTypeDefaultConfig,
+    PIPELINE_PHASES,
     Pipeline,
     PipelineCorpusDocument,
     PipelinePhase,
@@ -81,10 +81,12 @@ DEFAULT_PHASE_CONFIG: dict[PipelinePhaseType, dict[str, str | int | float]] = {
         "seed": "random",
     },
     PipelinePhaseType.rag: {
+        "chunk_mode": "sezioni",
         "chunk_size": 512,
         "chunk_overlap": 50,
         "top_k": 5,
         "reranking_enabled": "active",
+        "hybrid_search": "active",
         "min_similarity_threshold": 0.7,
     },
     PipelinePhaseType.fine_tuning: {
@@ -212,7 +214,7 @@ async def create_pipeline(
     default_configs_result = await db.execute(select(PhaseTypeDefaultConfig))
     default_config_by_type = {row.phaseType: row.config for row in default_configs_result.scalars().all()}
 
-    for index, phase_type in enumerate(PipelinePhaseType):
+    for index, phase_type in enumerate(PIPELINE_PHASES):
         db.add(
             PipelinePhase(
                 id=str(uuid4()),
@@ -236,8 +238,11 @@ async def get_pipeline_detail(db: AsyncSession, pipeline_id: str) -> dict | None
     if pipeline is None:
         return None
 
+    # Solo le 9 fasi: l'analisi preliminare (indice -1) ha la sua API (lib.student_trial).
     phases_result = await db.execute(
-        select(PipelinePhase).where(PipelinePhase.pipeline == pipeline_id).order_by(PipelinePhase.index)
+        select(PipelinePhase)
+        .where(PipelinePhase.pipeline == pipeline_id, PipelinePhase.index >= 0)
+        .order_by(PipelinePhase.index)
     )
     phases = [_serialize_phase(phase) for phase in phases_result.scalars().all()]
 
@@ -285,9 +290,10 @@ async def delete_pipeline(db: AsyncSession, user: User, pipeline_id: str) -> Non
     jobs_result = await db.execute(select(Job).where(Job.pipeline == pipeline_id))
     jobs = list(jobs_result.scalars().all())
     jobs_to_stop = [job for job in jobs if may_have_live_run(job)]
-    # Cartelle dei run da cancellare: tutti i job che possono averne una
-    # sulla macchina del worker locale (i job cloud non ne hanno).
-    jobs_to_purge = [job for job in jobs if job.location != ComputeLocation.cloud]
+    # File dei run da cancellare: di tutti i job. Anche quelli cloud hanno una
+    # cartella locale (risultati e log scaricati) e i file nel bucket, che
+    # lib.tasks.purge_run cancella entrambi.
+    jobs_to_purge = list(jobs)
 
     await db.execute(delete(PipelineCorpusDocument).where(PipelineCorpusDocument.pipeline == pipeline_id))
     await db.execute(delete(PipelinePhase).where(PipelinePhase.pipeline == pipeline_id))

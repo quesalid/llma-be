@@ -160,6 +160,7 @@ class LocalGpuBackend(ExecutionBackend):
             model=outputs.get("model"),
             index=outputs.get("index"),
             cost=outputs.get("cost"),
+            report=outputs.get("report"),
         )
 
 

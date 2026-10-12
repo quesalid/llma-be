@@ -108,3 +108,39 @@ def generate_deployment_artifacts(deployment_format: DeploymentFormat | None) ->
         {"type": ArtifactType.package.value, "value": package_value},
         {"type": ArtifactType.certificate.value, "value": f"CERT-{uuid4().hex[:8].upper()}"},
     ]
+
+
+def generate_fake_trial_report(candidates: list[dict]) -> dict:
+    """Rapporto finto della prova degli student (lib.runners.student_trial),
+    nello stesso formato: i più piccoli falliscono l'astensione, come nelle
+    misure vere, e si consiglia il più piccolo che supera le soglie."""
+    ordered = sorted(candidates, key=lambda c: c.get("params_billion", 0))
+    results = []
+    for position, candidate in enumerate(ordered):
+        abstention = round(min(1.0, 0.3 + 0.35 * position + _random_between(0, 0.1)), 3)
+        failed = [] if abstention >= 0.9 else ["abstention"]
+        results.append(
+            {
+                "id": candidate["id"],
+                "paramsBillion": candidate.get("params_billion", 0),
+                "strategy": "inference_16bit",
+                "accuracy": round(_random_between(0.9, 0.98), 3),
+                "faithfulness": round(_random_between(0.9, 1.0), 3),
+                "abstention": abstention,
+                "falseAbstention": 0.0,
+                "ece": round(_random_between(0.02, 0.08), 3),
+                "failed": failed,
+                "seconds": round(_random_between(200, 600), 1),
+                "passed": not failed,
+            }
+        )
+    passing = [r for r in results if r["passed"]]
+    recommended = (passing or results[-1:])[0]["id"] if results else None
+    return {
+        "candidates": results,
+        "recommended": recommended,
+        "reason": "Simulazione: il più piccolo che supera tutte le soglie." if passing else "Simulazione: nessun candidato supera le soglie.",
+        "thresholds": {"accuracy": 0.9, "faithfulness": 0.9, "abstention": 0.9, "falseAbstention": 0.1},
+        "questions": {"answerable": 26, "unanswerable": 20},
+        "judged": True,
+    }

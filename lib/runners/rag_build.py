@@ -57,7 +57,29 @@ CHUNK_TOKEN_MARGIN = 16
 
 def run(ctx: RunContext) -> None:
     spec = ctx.spec
-    config = spec.config
+    all_files = get_corpus_storage().local_files(spec.pipeline_id)
+    index, retriever = build_index(all_files, spec.config, lambda percent, message: ctx.report_progress(percent * 0.82, message))
+
+    ctx.report_progress(82, "misura del recupero")
+    recall = measure_recall(retriever, index.chunks)
+    metrics = [recall_metric(recall)] if recall is not None else []
+    benchmark = benchmark_questions(all_files)
+    if benchmark:
+        ctx.report_progress(90, f"recupero sulle {len(benchmark)} domande del benchmark")
+        found, mrr = measure_benchmark_recall(retriever, benchmark, index.manifest["topK"])
+        print(f"Benchmark: risposta tra i primi {index.manifest['topK']} brani nel {found:.0%} delle domande, "
+              f"MRR {mrr:.2f}", flush=True)
+        metrics.append(benchmark_recall_metric(found, index.manifest["topK"]))
+
+    ctx.report_progress(95, "salvataggio dell'indice")
+    ctx.set_outputs(metrics=metrics, index=save_index(index, ctx.run_dir / "index", spec.job_id))
+
+
+def build_index(all_files, config: dict, progress) -> tuple[VectorIndex, Retriever]:
+    """L'indice dei documenti del corpus (tranne il benchmark) con i
+    parametri della fase RAG, e il Retriever per interrogarlo.
+    progress(percentuale 0-100, messaggio). Lo usano la fase RAG e la prova
+    rapida dello student (lib.runners.student_trial)."""
     chunk_size = min(int(config.get("chunk_size", 512)), MAX_TOKENS - CHUNK_TOKEN_MARGIN)
     chunk_overlap = min(int(config.get("chunk_overlap", 50)), chunk_size // 2)
     chunk_mode = str(config.get("chunk_mode", "sezioni"))
@@ -66,10 +88,9 @@ def run(ctx: RunContext) -> None:
     reranking = str(config.get("reranking_enabled", "active")) == "active"
     hybrid = str(config.get("hybrid_search", "active")) == "active"
 
-    ctx.report_progress(1, "estrazione del testo dai documenti")
+    progress(1, "estrazione del testo dai documenti")
     # Il benchmark della valutazione resta fuori dall'indice: altrimenti le
     # risposte attese finirebbero nel contesto recuperato.
-    all_files = get_corpus_storage().local_files(spec.pipeline_id)
     corpus_files = [p for p in all_files if not is_benchmark_file(p)]
     documents, skipped = extract_documents(corpus_files)
     if skipped:
@@ -80,17 +101,17 @@ def run(ctx: RunContext) -> None:
             "Nessun documento con testo nel corpus: servono PDF con testo (non scansioni), .txt, .md o .jsonl.",
         )
 
-    ctx.report_progress(4, "caricamento del modello di embedding")
+    progress(5, "caricamento del modello di embedding")
     embedding_model = embedding_model_id()
     embedder = Embedder(embedding_model)
     chunks = build_chunks(embedder.tokenizer, documents, chunk_size, chunk_overlap, chunk_mode)
     print(f"{len(chunks)} brani ({chunk_mode}), ricerca {'ibrida' if hybrid else 'solo embedding'}", flush=True)
 
-    ctx.report_progress(10, f"embedding di {len(chunks)} frammenti")
+    progress(12, f"embedding di {len(chunks)} frammenti")
     embeddings = embedder.embed(
         [chunk.text for chunk in chunks],
         kind="passage",
-        on_batch=lambda done, total: ctx.report_progress(10 + 70 * done / total, f"embedding {done}/{total}"),
+        on_batch=lambda done, total: progress(12 + 85 * done / total, f"embedding {done}/{total}"),
     )
     index = VectorIndex(
         chunks,
@@ -109,33 +130,20 @@ def run(ctx: RunContext) -> None:
             "createdAt": datetime.now(timezone.utc).isoformat(),
         },
     )
-
-    ctx.report_progress(82, "misura del recupero")
     reranker = Reranker(reranker_model_id()) if reranking else None
-    retriever = Retriever(index, embedder, reranker)
-    recall = measure_recall(retriever, chunks)
-    metrics = [recall_metric(recall)] if recall is not None else []
-    benchmark = benchmark_questions(all_files)
-    if benchmark:
-        ctx.report_progress(90, f"recupero sulle {len(benchmark)} domande del benchmark")
-        found, mrr = measure_benchmark_recall(retriever, benchmark, index.manifest["topK"])
-        print(f"Benchmark: risposta tra i primi {index.manifest['topK']} brani nel {found:.0%} delle domande, "
-              f"MRR {mrr:.2f}", flush=True)
-        metrics.append(benchmark_recall_metric(found, index.manifest["topK"]))
+    return index, Retriever(index, embedder, reranker)
 
-    ctx.report_progress(95, "salvataggio dell'indice")
-    index_dir = ctx.run_dir / "index"
+
+def save_index(index: VectorIndex, index_dir, job_id: str) -> dict:
+    """Salva l'indice e ne ritorna il riferimento per PipelinePhase.outputIndex."""
     index.save(index_dir)
-    ctx.set_outputs(
-        metrics=metrics,
-        index={
-            "kind": "vector_index",
-            "path": str(index_dir.resolve()),
-            "embeddingModel": embedding_model,
-            "chunks": len(chunks),
-            "jobId": spec.job_id,
-        },
-    )
+    return {
+        "kind": "vector_index",
+        "path": str(index_dir.resolve()),
+        "embeddingModel": index.manifest["embeddingModel"],
+        "chunks": len(index.chunks),
+        "jobId": job_id,
+    }
 
 
 def build_chunks(

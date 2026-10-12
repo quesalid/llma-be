@@ -9,11 +9,18 @@
     attivazioni, stati dell'ottimizzatore degli adapter, contesto CUDA): la
     verifica definitiva resta il runner, che riporta gpu_oom se sbagliano.
 """
-from dataclasses import dataclass
+from __future__ import annotations
 
-from lib.capabilities import LocalCapabilities
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
 from lib.model_catalog import StudentModel
 from lib.models import JobErrorCode, PipelinePhaseType
+
+if TYPE_CHECKING:
+    # Solo per i tipi: lib.capabilities importa redis, che nei job cloud
+    # (runner della prova degli student) non c'è e non serve.
+    from lib.capabilities import LocalCapabilities
 
 # Fasi che addestrano il modello (adapter LoRA): servono memoria per
 # gradienti e ottimizzatore oltre ai pesi. Le altre lo usano solo in

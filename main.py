@@ -85,6 +85,7 @@ from lib.student_models import (
     sync_in_background,
     sync_student_models,
 )
+from lib.student_trial import StudentTrialError, choose_student, get_student_trial, prepare_student_trial
 from lib.system_info import get_backend_info
 from lib.teacher import check_teacher_key
 from lib.tasks import reconcile_pending_work
@@ -677,6 +678,67 @@ async def api_get_deployment_certificate(
 """
 class StartPhaseRequest(BaseModel):
     location: ComputeLocation | None = None
+
+
+class PrepareStudentTrialRequest(BaseModel):
+    # None = i candidati proposti (tre taglie della famiglia dello student).
+    candidates: list[str] | None = None
+
+
+class ChooseStudentRequest(BaseModel):
+    modelId: str
+
+
+"""
+    Analisi preliminare: prova rapida dei modelli student candidati prima
+    della distillazione (lib.student_trial). Si prepara qui; poi si stima e
+    si avvia come le altre fasi, con phase_index = -1 negli endpoint delle
+    fasi (compute-estimate, start, job, pause, resume).
+"""
+@app.get("/api/pipelines/{pipeline_id}/student-trial")
+async def api_get_student_trial(
+    pipeline_id: str, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)
+):
+    try:
+        return await get_student_trial(db, user, pipeline_id)
+    except PipelineNotFoundError:
+        raise HTTPException(status_code=404, detail="Pipeline not found")
+    except PipelineNotOwnedError:
+        raise HTTPException(status_code=403, detail="Not authorized for this pipeline")
+
+
+@app.post("/api/pipelines/{pipeline_id}/student-trial/prepare")
+async def api_prepare_student_trial(
+    pipeline_id: str,
+    payload: PrepareStudentTrialRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        return await prepare_student_trial(db, user, pipeline_id, payload.candidates)
+    except PipelineNotFoundError:
+        raise HTTPException(status_code=404, detail="Pipeline not found")
+    except PipelineNotOwnedError:
+        raise HTTPException(status_code=403, detail="Not authorized for this pipeline")
+    except StudentTrialError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+
+
+@app.post("/api/pipelines/{pipeline_id}/student-trial/choose")
+async def api_choose_student(
+    pipeline_id: str,
+    payload: ChooseStudentRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        return await choose_student(db, user, pipeline_id, payload.modelId)
+    except PipelineNotFoundError:
+        raise HTTPException(status_code=404, detail="Pipeline not found")
+    except PipelineNotOwnedError:
+        raise HTTPException(status_code=403, detail="Not authorized for this pipeline")
+    except StudentTrialError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
 
 """
     Endpoint for starting a specific pipeline phase.

@@ -107,7 +107,7 @@ def _run(ctx: RunContext) -> None:
     tokenizer = AutoTokenizer.from_pretrained(model_dir)
     if tokenizer.pad_token_id is None:
         tokenizer.pad_token = tokenizer.eos_token
-    model = _load_model(model_dir, spec.strategy, use_cuda)
+    model = load_model(model_dir, spec.strategy, use_cuda)
     adapter = spec.input_model
     if adapter is not None:
         model = PeftModel.from_pretrained(model, adapter["path"])
@@ -380,7 +380,7 @@ def _status(above: bool, at_limit: bool) -> ThresholdStatus:
     return ThresholdStatus.at_limit if at_limit else ThresholdStatus.below
 
 
-def _load_model(model_dir: str, strategy: str | None, use_cuda: bool):
+def load_model(model_dir: str, strategy: str | None, use_cuda: bool):
     compute_dtype = torch.bfloat16 if use_cuda and torch.cuda.is_bf16_supported() else torch.float16
     if strategy == "inference_4bit":
         if not use_cuda:
