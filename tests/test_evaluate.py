@@ -125,3 +125,21 @@ def test_rag_index_reaches_later_phases():
 
     assert input_index_for(phases, 5) == rag_index
     assert input_index_for(phases, 2) is None
+
+
+def test_benchmark_categories_are_read_and_counted(tmp_path):
+    lines = [
+        json.dumps({"messages": [{"role": "user", "content": "Cosa significa CdC?"}, {"role": "assistant", "content": "Centro di Costo"}],
+                    "category": "sigla"}),
+        json.dumps({"messages": [{"role": "user", "content": "Partita IVA?"}], "unanswerable": True}),
+    ]
+    (tmp_path / "benchmark.jsonl").write_text("\n".join(lines), encoding="utf-8")
+
+    items, _ = evaluate.load_benchmark([tmp_path / "benchmark.jsonl"])
+    counts = evaluate.accuracy_by_category(
+        [{"category": "sigla", "correct": True}, {"category": "sigla", "correct": False},
+         {"category": "senza_risposta", "correct": True}, {"category": None, "correct": True}]
+    )
+
+    assert [i.category for i in items] == ["sigla", "senza_risposta"]
+    assert counts == {"sigla": {"correct": 1, "total": 2}, "senza_risposta": {"correct": 1, "total": 1}}

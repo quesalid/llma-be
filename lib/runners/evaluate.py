@@ -62,6 +62,9 @@ FALSE_ABSTENTION_LIMIT = 0.2
 class BenchmarkItem:
     messages: list[dict]  # la conversazione fino all'ultima domanda dell'utente
     expected: str | None  # None: domanda senza risposta nel corpus
+    # Il tipo di domanda, se il benchmark lo indica ("category": es. "sigla",
+    # "multi_documento"): l'accuratezza si riporta anche per categoria.
+    category: str | None = None
 
     @property
     def question(self) -> str:
@@ -148,6 +151,7 @@ def _run(ctx: RunContext) -> None:
             "question": item.question,
             "expected": item.expected,
             "unanswerable": item.expected is None,
+            "category": item.category,
             "answer": answer,
             "confidence": confidence,
             "retrieved": len(passages or []),
@@ -204,10 +208,27 @@ def _run(ctx: RunContext) -> None:
             + (" (budget esaurito: parte delle domande senza giudizio)" if judge.exhausted else ""),
             flush=True,
         )
+    by_category = accuracy_by_category(results)
+    if by_category:
+        print("Per categoria: " + ", ".join(f"{c} {v['correct']}/{v['total']}" for c, v in by_category.items()), flush=True)
     ctx.set_outputs(
         metrics=evaluation_metrics(results, float(config.get("min_improvement_over_baseline_pct", 10)), judge_cost),
         cost=judge_cost,
+        report={"byCategory": by_category} if by_category else None,
     )
+
+
+def accuracy_by_category(results: list[dict]) -> dict[str, dict]:
+    """{categoria: {correct, total}}: per le domande senza risposta "corretta"
+    vuol dire astenersi. Vuoto se il benchmark non ha categorie."""
+    counts: dict[str, dict] = {}
+    for r in results:
+        if not r.get("category"):
+            continue
+        entry = counts.setdefault(r["category"], {"correct": 0, "total": 0})
+        entry["total"] += 1
+        entry["correct"] += bool(r.get("correct"))
+    return counts
 
 
 def generate_unanswerable(
@@ -261,9 +282,13 @@ def _benchmark_item(line: str) -> BenchmarkItem | None:
         last_question = max((i for i, m in enumerate(messages) if m.get("role") == "user"), default=None)
         if last_question is None or not str(messages[last_question].get("content", "")).strip():
             return None
-        return BenchmarkItem(messages[: last_question + 1], None)
+        return BenchmarkItem(messages[: last_question + 1], None, record.get("category") or "senza_risposta")
     conversation = conversation_from_record(record)
-    return _split(conversation) if conversation is not None else None
+    if conversation is None:
+        return None
+    item = _split(conversation)
+    item.category = record.get("category") if isinstance(record.get("category"), str) else None
+    return item
 
 
 def _split(conversation: list[dict]) -> BenchmarkItem:

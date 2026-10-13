@@ -37,7 +37,7 @@ from lib.model_catalog import StudentModel
 from lib.models import JobErrorCode
 from lib.runners.answer_scoring import expected_calibration_error, is_correct
 from lib.runners.context import RunContext
-from lib.runners.evaluate import generate, generate_unanswerable, load_benchmark, load_model
+from lib.runners.evaluate import accuracy_by_category, generate, generate_unanswerable, load_benchmark, load_model
 from lib.runners.hf_download import download_model
 from lib.runners.judge import Judge
 from lib.runners.rag_build import build_index, save_index
@@ -66,6 +66,7 @@ class CandidateResult:
     ece: float
     failed: list[str]
     seconds: float
+    byCategory: dict | None = None
 
     @property
     def passed(self) -> bool:
@@ -188,6 +189,7 @@ def evaluate_candidate(candidate: StudentModel, questions, contexts, judge, use_
                     "question": item.question,
                     "expected": item.expected,
                     "unanswerable": item.expected is None,
+                    "category": item.category,
                     "answer": answer,
                     "confidence": confidence,
                     "correct": correct,
@@ -227,6 +229,7 @@ def trial_result(candidate: StudentModel, strategy: str, answers: list[dict], se
         seconds=round(seconds, 1),
     )
     result.failed = failed_thresholds(result)
+    result.byCategory = accuracy_by_category(answers) or None
     return result
 
 
