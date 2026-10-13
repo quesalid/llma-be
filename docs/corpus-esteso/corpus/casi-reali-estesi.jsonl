@@ -1,0 +1,52 @@
+{"messages": [{"role": "user", "content": "Chi dirige gli acquisti?"}, {"role": "assistant", "content": "Il reparto Acquisti è diretto da Laura Bianchi, interno 101."}]}
+{"messages": [{"role": "user", "content": "Mi serve parlare con il vice degli acquisti."}, {"role": "assistant", "content": "Il vice responsabile Acquisti è Davide Russo, interno 201."}]}
+{"messages": [{"role": "user", "content": "Chi sostituisce Marco Rossi quando non c'è?"}, {"role": "assistant", "content": "Lo sostituisce Silvia Moretti, interno 202."}]}
+{"messages": [{"role": "user", "content": "Il vice della logistica chi è?"}, {"role": "assistant", "content": "È Stefano Marchetti, interno 203."}]}
+{"messages": [{"role": "user", "content": "Chi fa le veci di Sara Gallo?"}, {"role": "assistant", "content": "La vice responsabile delle Risorse Umane è Martina Costa, interno 205."}]}
+{"messages": [{"role": "user", "content": "A che piano sono le Risorse Umane?"}, {"role": "assistant", "content": "Le Risorse Umane sono al secondo piano della sede di Bologna."}]}
+{"messages": [{"role": "user", "content": "Fino a che ora posso chiamare la logistica?"}, {"role": "assistant", "content": "La Logistica è operativa dalle 7:00 alle 16:00."}]}
+{"messages": [{"role": "user", "content": "Dove si trova la sede di Bologna?"}, {"role": "assistant", "content": "La sede di Bologna è in Via dell'Industria 14, 40138 Bologna."}]}
+{"messages": [{"role": "user", "content": "L'ufficio di Milano a cosa serve?"}, {"role": "assistant", "content": "È l'ufficio commerciale per i clienti del Nord-Ovest."}]}
+{"messages": [{"role": "user", "content": "Chi pianifica le spedizioni?"}, {"role": "assistant", "content": "Le spedizioni le pianifica Irene Galli, del reparto Logistica."}]}
+{"messages": [{"role": "user", "content": "Chi fa gli audit interni?"}, {"role": "assistant", "content": "L'auditor interno è Giorgio Mancini, del reparto Qualità."}]}
+{"messages": [{"role": "user", "content": "Chi segue la formazione del personale?"}, {"role": "assistant", "content": "La formazione la segue Valentina Leone, delle Risorse Umane."}]}
+{"messages": [{"role": "user", "content": "Chi è il sistemista?"}, {"role": "assistant", "content": "Il sistemista è Nicola Testa, del reparto IT."}]}
+{"messages": [{"role": "user", "content": "Chi si occupa dei contratti commerciali in legale?"}, {"role": "assistant", "content": "Se ne occupa Tommaso Rinaldi, dell'Ufficio Legale."}]}
+{"messages": [{"role": "user", "content": "Qual è la mail di Laura Bianchi?"}, {"role": "assistant", "content": "È laura.bianchi@nordicacomponenti.it."}]}
+{"messages": [{"role": "user", "content": "Cosa vuol dire DDT?"}, {"role": "assistant", "content": "DDT significa Documento di Trasporto."}]}
+{"messages": [{"role": "user", "content": "Cos'è MyNordica?"}, {"role": "assistant", "content": "MyNordica è il portale dei dipendenti per ferie, permessi, note spese e cedolini."}]}
+{"messages": [{"role": "user", "content": "Cosa significa OdA?"}, {"role": "assistant", "content": "OdA significa Ordine di Acquisto."}]}
+{"messages": [{"role": "user", "content": "Cosa vuol dire RSPP?"}, {"role": "assistant", "content": "RSPP significa Responsabile del Servizio di Prevenzione e Protezione."}]}
+{"messages": [{"role": "user", "content": "Il MOD-HR-05 a cosa serve?"}, {"role": "assistant", "content": "È la richiesta ferie su carta, per chi non può usare MyNordica."}]}
+{"messages": [{"role": "user", "content": "Fino a che importo una RdA la approva solo il mio responsabile?"}, {"role": "assistant", "content": "Fino a 1.500 €, IVA esclusa."}]}
+{"messages": [{"role": "user", "content": "Il mio fornitore non è nell'albo: posso ordinare lo stesso?"}, {"role": "assistant", "content": "No: prima va qualificato dal reparto Qualità con il modulo MOD-QL-03."}]}
+{"messages": [{"role": "user", "content": "Con che modulo si apre una NC?"}, {"role": "assistant", "content": "Con il modulo MOD-QL-07."}]}
+{"messages": [{"role": "user", "content": "Come viene classificata una NC?"}, {"role": "assistant", "content": "La Qualità la classifica entro 2 giorni lavorativi come minore, maggiore o critica."}]}
+{"messages": [{"role": "user", "content": "Quanti caratteri deve avere la password?"}, {"role": "assistant", "content": "Almeno 12 caratteri; scade ogni 90 giorni."}]}
+{"messages": [{"role": "user", "content": "A che ora parte il backup?"}, {"role": "assistant", "content": "Il backup dei server parte ogni notte alle 2:00."}]}
+{"messages": [{"role": "user", "content": "Una richiesta P3 entro quando viene presa in carico?"}, {"role": "assistant", "content": "Entro 1 giorno lavorativo."}]}
+{"messages": [{"role": "user", "content": "Dove ci raduniamo a Bologna se suona l'allarme?"}, {"role": "assistant", "content": "Al parcheggio nord."}]}
+{"messages": [{"role": "user", "content": "Quanto dura la formazione generale sulla sicurezza?"}, {"role": "assistant", "content": "4 ore."}]}
+{"messages": [{"role": "user", "content": "Posso guidare il muletto in magazzino?"}, {"role": "assistant", "content": "Solo se hai il patentino per i carrelli elevatori."}]}
+{"messages": [{"role": "user", "content": "Quali sono le condizioni di pagamento standard per i clienti?"}, {"role": "assistant", "content": "Il pagamento standard è a 60 giorni data fattura fine mese."}]}
+{"messages": [{"role": "user", "content": "Fino a quanto sconto può dare un commerciale?"}, {"role": "assistant", "content": "Fino al 10% sul listino."}]}
+{"messages": [{"role": "user", "content": "Chi paga la spedizione di un reso?"}, {"role": "assistant", "content": "Il cliente, salvo che il prodotto sia difettoso."}]}
+{"messages": [{"role": "user", "content": "A che ora apre il ricevimento merci?"}, {"role": "assistant", "content": "Il ricevimento merci è aperto dalle 7:30 alle 12:30, dal lunedì al venerdì."}]}
+{"messages": [{"role": "user", "content": "Quando chiude l'azienda d'estate?"}, {"role": "assistant", "content": "Nel 2026 l'azienda resta chiusa dal 10 al 21 agosto 2026."}]}
+{"messages": [{"role": "user", "content": "Se sono malato entro quando mando il certificato?"}, {"role": "assistant", "content": "Il numero del certificato va comunicato alle Risorse Umane entro 2 giorni."}]}
+{"messages": [{"role": "user", "content": "Quanto mi rimborsano a notte per un hotel in Italia?"}, {"role": "assistant", "content": "Fino a 120 € a notte."}]}
+{"messages": [{"role": "user", "content": "Chi approva la mia nota spese?"}, {"role": "assistant", "content": "Il responsabile del tuo reparto; poi la controlla l'Amministrazione."}]}
+{"messages": [{"role": "user", "content": "Chi è il responsabile della qualità?"}, {"role": "assistant", "content": "Il responsabile Qualità è Paolo Neri, interno 104."}, {"role": "user", "content": "E se non c'è?"}, {"role": "assistant", "content": "Lo sostituisce Francesca Riva, interno 204."}]}
+{"messages": [{"role": "user", "content": "Devo comprare un software da 900 euro."}, {"role": "assistant", "content": "Apri una RdA in Atlas: fino a 1.500 € basta l'approvazione del tuo responsabile."}, {"role": "user", "content": "E poi?"}, {"role": "assistant", "content": "Dopo l'approvazione gli Acquisti emettono l'OdA entro 3 giorni lavorativi."}]}
+{"messages": [{"role": "user", "content": "Chi dirige l'amministrazione?"}, {"role": "assistant", "content": "Il responsabile Amministrazione è Luca Conti, interno 106."}, {"role": "user", "content": "E la sua vice?"}, {"role": "assistant", "content": "È Roberta Villa, interno 206."}]}
+{"messages": [{"role": "user", "content": "Che alimentazione hanno i sensori SP?"}, {"role": "assistant", "content": "I sensori di posizione si alimentano da 10 a 30 V in corrente continua."}]}
+{"messages": [{"role": "user", "content": "Quanto tempo ci vuole per i kit ricambi?"}, {"role": "assistant", "content": "I kit ricambi si consegnano in 5 giorni lavorativi."}]}
+{"messages": [{"role": "user", "content": "Chi segue i clienti per gli attuatori lineari?"}, {"role": "assistant", "content": "Il referente commerciale è Paolo Barbieri."}]}
+{"messages": [{"role": "user", "content": "Quanto dura la pausa pranzo minima?"}, {"role": "assistant", "content": "Almeno 30 minuti."}]}
+{"messages": [{"role": "user", "content": "Il buono pasto spetta anche da remoto?"}, {"role": "assistant", "content": "Sì, per ogni giornata con almeno 6 ore di lavoro, anche da remoto."}]}
+{"messages": [{"role": "user", "content": "Chi controlla il fido dei clienti?"}, {"role": "assistant", "content": "Lo controlla l'Amministrazione prima della conferma d'ordine."}]}
+{"messages": [{"role": "user", "content": "Con che transazione inserisco un ordine cliente?"}, {"role": "assistant", "content": "Con la transazione VEN-02 di Atlas."}]}
+{"messages": [{"role": "user", "content": "Dove scrivo per segnalare un comportamento scorretto?"}, {"role": "assistant", "content": "A segnalazioni@nordicacomponenti.it, anche in forma anonima."}]}
+{"messages": [{"role": "user", "content": "Quanto dura il corso per il patentino del muletto?"}, {"role": "assistant", "content": "Il corso carrelli elevatori dura 12 ore e si tiene ad aprile."}]}
+{"messages": [{"role": "user", "content": "Entro quando vengono controllati i resi in magazzino?"}, {"role": "assistant", "content": "Entro 2 giorni lavorativi dal ricevimento."}]}
+{"messages": [{"role": "user", "content": "Quanto ci mette una spedizione standard in Italia?"}, {"role": "assistant", "content": "48 ore."}]}
