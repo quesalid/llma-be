@@ -61,3 +61,13 @@ def test_finalize_records_the_produced_model():
 
     assert fine_tuning.outputModel == adapter("finetune")
     assert fine_tuning.status == PipelinePhaseStatus.gate_passed
+
+
+def test_evaluation_that_rejects_the_adapter_sends_later_phases_to_the_base_model():
+    phases = [
+        phase(0, PipelinePhaseStatus.completed, adapter("distill")),
+        phase(5, PipelinePhaseStatus.gate_passed, {"baseOnly": True, "discardedAdapterJob": "distill"}),
+        phase(8, PipelinePhaseStatus.todo),
+    ]
+
+    assert input_model_for(phases, 8) is None

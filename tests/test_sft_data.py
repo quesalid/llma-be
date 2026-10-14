@@ -66,3 +66,19 @@ def test_no_jsonl_files_at_all():
         load_sft_dataset([])
 
     assert "nessun file .jsonl" in raised.value.message
+
+
+def test_inherited_abstention_examples_are_capped(tmp_path):
+    import pytest
+
+    sft = pytest.importorskip("lib.runners.sft_finetune")
+    casi = tmp_path / "casi.jsonl"
+    casi.write_text("\n".join(json.dumps({"messages": [{"role": "user", "content": f"D{i}"}, {"role": "assistant", "content": "R"}]}) for i in range(40)), encoding="utf-8")
+    abst = tmp_path / "abstention.jsonl"
+    abst.write_text("\n".join(json.dumps({"messages": [{"role": "user", "content": f"Q{i}"}, {"role": "assistant", "content": "Non dispongo di questa informazione."}]}) for i in range(77)), encoding="utf-8")
+
+    out = sft._capped_abstention([abst], [casi], tmp_path / "ripasso.jsonl")
+
+    kept = out.read_text(encoding="utf-8").splitlines()
+    # 20% del totale: 10 astensioni su 40 casi.
+    assert len(kept) == 10

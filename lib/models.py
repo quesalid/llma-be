@@ -197,6 +197,13 @@ class MetricType(str, enum.Enum):
     # RAG (lib.runners.rag_build): domande del benchmark per cui tra i brani
     # recuperati c'è quello con la risposta attesa.
     benchmark_recall = "benchmark_recall"
+    # Distillazione con esempi progettati: quota dei fatti della mappa del
+    # corpus coperta da almeno un esempio di addestramento.
+    fact_coverage = "fact_coverage"
+    # Valutazione: accuratezza dell'adapter con RAG meno quella del modello
+    # base con lo stesso RAG. Se l'adapter non guadagna, le fasi successive
+    # usano il modello base (lib.model_lineage).
+    adapter_gain = "adapter_gain"
 
 
 class ThresholdStatus(str, enum.Enum):

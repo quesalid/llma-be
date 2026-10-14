@@ -3,6 +3,11 @@
     dai documenti del corpus (lib.runners.distill_data) e lo student si
     addestra su quelle con LoRA (lib.runners.sft_finetune.train_sft).
 
+    - generation_mode "piano" (predefinito): esempi progettati dalla mappa
+      del corpus (lib.runners.example_plan), divisi per entità, con
+      iperparametri dal piano (hyperparameters "auto") e la copertura dei
+      fatti come metrica; num_synthetic_prompts ne è il tetto. "libero": la
+      generazione di coppie per brano descritta qui sotto.
     - Parametri della fase: num_synthetic_prompts (coppie da generare),
       teacher_temperature, learning_rate, epochs, batch_size ("auto" o il
       numero di esempi per aggiornamento dei pesi), seed ("random" o un numero).
@@ -34,6 +39,8 @@ from lib.corpus_storage import get_corpus_storage
 from lib.models import JobErrorCode, MetricType, ThresholdStatus
 from lib.runners.abstention import generate_abstention_examples, read_questions
 from lib.runners.context import RunContext
+from lib.runners.evaluate import load_benchmark
+from lib.runners.example_plan import build_plan
 from lib.runners.distill_data import (
     add_retrieved_context,
     adopt_previous_attempt,
@@ -45,7 +52,7 @@ from lib.runners.hf_download import download_model
 from lib.runners.judge import Judge
 from lib.runners.rag_build import build_chunks
 from lib.runners.rag_documents import TEXT_SUFFIXES, extract_documents
-from lib.runners.sft_data import MIN_EXAMPLES, load_sft_dataset
+from lib.runners.sft_data import MIN_EXAMPLES, SftDataset, load_sft_dataset
 from lib.runners.sft_finetune import GRADIENT_ACCUMULATION_STEPS, ensure_training_device, sft_metrics, train_sft
 from lib.teacher import teacher_budget_eur, teacher_client_from_spec
 
@@ -59,6 +66,10 @@ ABSTENTION_FILE = "abstention.jsonl"
 ABSTENTION_RATIO = 0.35
 CONTEXT_FILE = "training_context.jsonl"
 CONTEXT_SHARE = 0.5
+# generation_mode "piano": sezioni fino a questa lunghezza (token dello student).
+PLAN_SECTION_TOKENS = 600
+COVERAGE_TARGET = 0.95
+COVERAGE_MIN = 0.80
 # Relativo alla cartella del run, come cerca adopt_previous_attempt nei tentativi precedenti.
 STATE_FILE = "checkpoints/generation_state.json"
 # Generazione e addestramento si dividono la barra di avanzamento.
@@ -96,6 +107,10 @@ def _run(ctx: RunContext) -> None:
             "Nessun documento da cui generare esempi: la distillazione usa i PDF con testo, i .txt e i .md del corpus.",
         )
     tokenizer = AutoTokenizer.from_pretrained(download_model(spec.model.hf_repo))
+    if str(config.get("generation_mode", "piano")) == "piano":
+        chunks = build_chunks(tokenizer, documents, PLAN_SECTION_TOKENS, 0, mode="sezioni")
+        _run_planned(ctx, teacher, budget, chunks, config, target)
+        return
     chunks = build_chunks(tokenizer, documents, CHUNK_TOKENS, CHUNK_OVERLAP, mode="finestra")
 
     temperature = float(config.get("teacher_temperature", 0.9))
@@ -178,6 +193,80 @@ def _run(ctx: RunContext) -> None:
         model=result.model,
         cost=cost,
     )
+
+
+def _run_planned(ctx: RunContext, teacher, budget: float | None, chunks, config: dict, cap: int) -> None:
+    """generation_mode "piano": esempi progettati dalla mappa del corpus
+    (lib.runners.example_plan), divisi per entità, iperparametri dal piano."""
+    spec = ctx.spec
+    excluded = [item.question for item in load_benchmark(get_corpus_storage().local_files(spec.pipeline_id))[0]]
+    plan = build_plan(
+        teacher, chunks, ctx.run_dir,
+        budget_eur=budget, max_examples=cap, excluded_questions=excluded, seed=_seed(ctx, config),
+        on_progress=lambda done, total: ctx.report_progress(
+            2 + (GENERATION_PROGRESS_END - 2) * done / total, f"mappa del corpus: sezione {done}/{total}"
+        ),
+    )
+    for name, rows in (("plan_train.jsonl", plan.train), ("plan_eval.jsonl", plan.eval)):
+        with open(ctx.run_dir / name, "w", encoding="utf-8") as file:
+            for row in rows:
+                file.write(json.dumps(row, ensure_ascii=False) + "\n")
+    print(
+        f"Piano: {len(plan.facts)} fatti da {len(chunks)} sezioni; {len(plan.train)} esempi di addestramento e "
+        f"{len(plan.eval)} di verifica (entità mai viste); per tipo: {plan.counts}; copertura dei fatti "
+        f"{plan.coverage:.0%}" + (" (budget esaurito: piano parziale)" if plan.stopped_by_budget else ""),
+        flush=True,
+    )
+    cost = teacher.usage.cost_eur(teacher.option)
+    print(f"Teacher: {teacher.usage.requests} richieste, circa {cost:.2f} €", flush=True)
+    if len(plan.train) < MIN_EXAMPLES:
+        raise RunRejected(
+            JobErrorCode.missing_training_data,
+            f"Il piano ha prodotto solo {len(plan.train)} esempi di addestramento: ne servono almeno {MIN_EXAMPLES}.",
+        )
+
+    # Le domande quasi vere servono anche al fine-tuning (lib.runners.abstention).
+    abstention = [r for r in plan.train if r["type"] == "quasi_vera"]
+    abstention_path = ctx.run_dir / ABSTENTION_FILE
+    with open(abstention_path, "w", encoding="utf-8") as file:
+        for row in abstention:
+            file.write(json.dumps({"messages": row["messages"], "abstention": True}, ensure_ascii=False) + "\n")
+
+    dataset = SftDataset(
+        train=[r["messages"] for r in plan.train], eval=[r["messages"] for r in plan.eval] or [plan.train[0]["messages"]]
+    )
+    result = train_sft(
+        ctx, dataset, {**config, "hyperparameters": config.get("hyperparameters", "auto")},
+        progress_start=GENERATION_PROGRESS_END, progress_end=99,
+        gradient_accumulation=_gradient_accumulation(config), seed=_seed(ctx, config),
+    )
+    if abstention:
+        result.model["abstentionQuestions"] += read_questions(abstention_path)
+        result.model["abstentionFiles"] += [str(abstention_path.resolve())]
+    examples = len(plan.train) + len(plan.eval)
+    ctx.set_outputs(
+        metrics=[
+            {"type": MetricType.synthetic_pairs.value, "value": f"{examples} esempi progettati",
+             "thresholdStatus": (ThresholdStatus.at_limit if plan.stopped_by_budget else ThresholdStatus.above).value},
+            coverage_metric(plan.coverage),
+            cost_metric(cost, budget),
+            *sft_metrics(result.start_loss, result.final_loss),
+        ],
+        model=result.model,
+        cost=cost,
+        report={"plan": plan.counts, "facts": len(plan.facts), "train": len(plan.train), "eval": len(plan.eval),
+                "coverage": round(plan.coverage, 3)},
+    )
+
+
+def coverage_metric(coverage: float) -> dict:
+    if coverage >= COVERAGE_TARGET:
+        status = ThresholdStatus.above
+    elif coverage >= COVERAGE_MIN:
+        status = ThresholdStatus.at_limit
+    else:
+        status = ThresholdStatus.below
+    return {"type": MetricType.fact_coverage.value, "value": f"{coverage:.0%}", "thresholdStatus": status.value}
 
 
 def _pairs(path) -> list[tuple[str, str]]:

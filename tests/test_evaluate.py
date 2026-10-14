@@ -143,3 +143,18 @@ def test_benchmark_categories_are_read_and_counted(tmp_path):
 
     assert [i.category for i in items] == ["sigla", "senza_risposta"]
     assert counts == {"sigla": {"correct": 1, "total": 2}, "senza_risposta": {"correct": 1, "total": 1}}
+
+
+def test_adapter_is_kept_only_if_it_beats_the_base_model_with_rag():
+    def rows(adapter_ok: list[bool], base_ok: list[bool]):
+        return [{"correct": a, "baseRagCorrect": b, "category": "diretta"} for a, b in zip(adapter_ok, base_ok)]
+
+    worse = evaluate.adapter_gain(rows([True, False, False, True], [True, True, False, True]))
+    tie = evaluate.adapter_gain(rows([True, False], [False, True]))
+    better = evaluate.adapter_gain(rows([True, True, False], [True, False, False]))
+
+    assert not worse["keepAdapter"] and worse["metric"]["thresholdStatus"] == "below"
+    assert worse["byCategoryBaseRag"] == {"diretta": {"correct": 3, "total": 4}}
+    assert not tie["keepAdapter"]
+    assert better["keepAdapter"] and better["metric"]["type"] == MetricType.adapter_gain.value
+    assert evaluate.adapter_gain([{"correct": True}]) is None

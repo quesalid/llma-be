@@ -30,6 +30,7 @@
 """
 import json
 import math
+import random
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -39,6 +40,7 @@ from peft import LoraConfig, PeftModel, get_peft_model, prepare_model_for_kbit_t
 from transformers import (
     AutoModelForCausalLM,
     AutoTokenizer,
+    EarlyStoppingCallback,
     Trainer,
     TrainerCallback,
     TrainingArguments,
@@ -52,13 +54,15 @@ from lib.models import JobErrorCode, MetricType, ThresholdStatus
 from lib.runners.context import RunContext
 from lib.runners.hf_download import download_model
 from lib.runners.abstention import write_abstention_examples
-from lib.runners.sft_data import SftDataset, load_sft_dataset, training_files
+from lib.runners.sft_data import SftDataset, load_conversations, load_sft_dataset, training_files
 
 SEED = 42
 # Token per esempio: le conversazioni più lunghe vengono troncate.
 MAX_LENGTH = int(os.environ.get("LLMA_SFT_MAX_LENGTH", "2048"))
 # Batch effettivo = 1 esempio per passo x accumulo: con una sola GPU è il modo
 # di avere batch ragionevoli senza moltiplicare la memoria.
+# Quota massima di esempi di astensione nel fine-tuning (vedi _capped_abstention).
+ABSTENTION_SHARE_MAX = 0.2
 GRADIENT_ACCUMULATION_STEPS = int(os.environ.get("LLMA_SFT_GRADIENT_ACCUMULATION", "8"))
 # Miglioramento della perplexity oltre il quale la metrica è "sopra soglia".
 PERPLEXITY_IMPROVEMENT_TARGET_PCT = 10.0
@@ -106,11 +110,47 @@ def _run(ctx: RunContext) -> None:
         questions = [(q, None) for q in input_model["abstentionQuestions"]]
         inherited = [write_abstention_examples(questions, ctx.run_dir / "abstention.jsonl")]
     if inherited:
-        corpus_files.extend(inherited)
-        print(f"Esempi di astensione ereditati: {len(input_model.get('abstentionQuestions', []))}", flush=True)
+        corpus_files.append(_capped_abstention(inherited, corpus_files, ctx.run_dir / "abstention-ripasso.jsonl"))
     dataset = load_sft_dataset(corpus_files, seed=SEED)
     result = train_sft(ctx, dataset, ctx.spec.config, progress_start=2, progress_end=99)
     ctx.set_outputs(metrics=sft_metrics(result.start_loss, result.final_loss), model=result.model)
+
+
+def _capped_abstention(files: list[Path], corpus_files: list[Path], output: Path) -> Path:
+    """Gli esempi di astensione ereditati, al massimo ABSTENTION_SHARE_MAX
+    del totale: se superano i casi del corpus il modello impara ad astenersi
+    sempre (successo con 77 astensioni contro 52 casi: accuratezza all'1%)."""
+    conversations, _ = load_conversations(files)
+    corpus, _ = load_conversations(corpus_files)
+    limit = int(len(corpus) * ABSTENTION_SHARE_MAX / (1 - ABSTENTION_SHARE_MAX))
+    if len(conversations) > limit:
+        random.Random(SEED).shuffle(conversations)
+        conversations = conversations[:limit]
+    with open(output, "w", encoding="utf-8") as file:
+        for messages in conversations:
+            file.write(json.dumps({"messages": messages, "abstention": True}, ensure_ascii=False) + "\n")
+    print(f"Esempi di astensione ripassati: {len(conversations)} (casi del corpus: {len(corpus)})", flush=True)
+    return output
+
+
+def planned_hyperparameters(train_examples: int, params_billion: float) -> tuple[float, float]:
+    """(epoche massime, learning rate) per gli adapter LoRA, in base alla
+    quantità di esempi e alla taglia del modello: con pochi esempi servono più
+    passate; i modelli più grandi vogliono un learning rate più basso.
+    L'arresto anticipato toglie le epoche che non migliorano la verifica."""
+    if train_examples < 200:
+        epochs = 5.0
+    elif train_examples < 1000:
+        epochs = 3.0
+    else:
+        epochs = 2.0
+    if params_billion <= 3:
+        learning_rate = 2e-4
+    elif params_billion <= 8:
+        learning_rate = 1e-4
+    else:
+        learning_rate = 5e-5
+    return epochs, learning_rate
 
 
 def ensure_training_device() -> bool:
@@ -170,6 +210,13 @@ def train_sft(
     model = attach_adapter(model, spec.input_model, spec.model.hf_repo, config)
 
     epochs = float(config.get("epochs", 3))
+    learning_rate = float(config.get("learning_rate", 1e-4))
+    early_stopping = False
+    if str(config.get("hyperparameters", "manual")) == "auto":
+        epochs, learning_rate = planned_hyperparameters(len(train_examples), spec.model.params_billion)
+        early_stopping = True
+        print(f"Iperparametri dal piano: {epochs:g} epoche (al massimo), learning rate {learning_rate:g}, "
+              "arresto anticipato sulla loss di verifica", flush=True)
     steps_per_epoch = math.ceil(len(train_examples) / gradient_accumulation)
     total_steps = max(1, math.ceil(steps_per_epoch * epochs))
     bf16 = use_cuda and torch.cuda.is_bf16_supported()
@@ -177,17 +224,22 @@ def train_sft(
     args = TrainingArguments(
         output_dir=str(trainer_dir),
         num_train_epochs=epochs,
-        learning_rate=float(config.get("learning_rate", 1e-4)),
+        learning_rate=learning_rate,
         per_device_train_batch_size=1,
         per_device_eval_batch_size=1,
         gradient_accumulation_steps=gradient_accumulation,
         lr_scheduler_type="cosine",
         warmup_steps=0.03,  # < 1 = frazione dei passi totali (transformers 5)
         logging_steps=10,
-        save_strategy="steps",
+        # Con l'arresto anticipato si valuta e si salva a ogni epoca e si tiene
+        # l'adapter con la loss di verifica migliore.
+        save_strategy="epoch" if early_stopping else "steps",
         save_steps=max(1, total_steps // CHECKPOINTS_PER_RUN),
         save_total_limit=2,
-        eval_strategy="no",
+        eval_strategy="epoch" if early_stopping else "no",
+        load_best_model_at_end=early_stopping,
+        metric_for_best_model="eval_loss" if early_stopping else None,
+        greater_is_better=False if early_stopping else None,
         report_to=[],
         bf16=bf16,
         fp16=use_cuda and not bf16,
@@ -204,7 +256,7 @@ def train_sft(
         train_dataset=train_examples,
         eval_dataset=eval_examples,
         data_collator=PaddingCollator(tokenizer.pad_token_id),
-        callbacks=[ProgressCallback(progress)],
+        callbacks=[ProgressCallback(progress), *([EarlyStoppingCallback(early_stopping_patience=1)] if early_stopping else [])],
     )
 
     # Loss del modello di partenza della fase sugli esempi di valutazione:

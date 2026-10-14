@@ -11,10 +11,15 @@
 # (casi + PDF), a volte ne ricopiava la struttura ("La risposta corretta è:
 # Risposta: …"). Togliere le etichette dall'indice invece peggiorava
 # l'accuratezza: aiutano a capire quale parte del contesto è la risposta.
+# "Concisa ma completa": con "una frase breve" un modello addestrato a seguire
+# l'istruzione ometteva passaggi delle procedure e nomi richiesti (accuratezza
+# dall'88% al 77% sul benchmark esteso).
 CONTEXT_INSTRUCTION = (
-    "Rispondi direttamente alla domanda con una frase breve e precisa, senza ripeterla e senza etichette "
-    'come "Risposta:". Usa le informazioni seguenti se sono pertinenti alla domanda; se non lo sono, ignorale. '
-    "Se le informazioni non contengono la risposta, di' che non disponi di questa informazione, senza inventarla."
+    "Rispondi direttamente alla domanda in modo conciso ma completo: includi tutti i dati che la domanda chiede "
+    "(nomi, numeri, interni, scadenze) e, per una procedura, tutti i passaggi e le condizioni. Non ripetere la "
+    'domanda e non usare etichette come "Risposta:". Usa le informazioni seguenti se sono pertinenti alla '
+    "domanda; se non lo sono, ignorale. Se le informazioni non contengono la risposta, di' che non disponi di "
+    "questa informazione, senza inventarla."
 )
 NO_CONTEXT = "(Nessuna informazione pertinente trovata.)"
 

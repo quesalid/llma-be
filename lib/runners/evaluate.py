@@ -18,6 +18,11 @@
       dalle probabilità dei token generati; con il giudice anche win rate
       rispetto allo stesso adapter senza RAG, fedeltà ai brani recuperati,
       astensione corretta e costo del giudice.
+    - Controllo del guadagno (adapter e indice RAG presenti): le stesse
+      domande con il modello base e gli stessi brani. Se l'adapter non batte
+      il modello base con RAG, la fase lo segnala (metrica adapter_gain) e
+      propone il modello base con RAG: l'outputModel "baseOnly" fa partire
+      dal modello base le fasi successive, Deployment compreso.
     - Dettaglio domanda per domanda in run_dir/evaluation.jsonl.
 """
 import json
@@ -163,6 +168,15 @@ def _run(ctx: RunContext) -> None:
             "faithful": grade.faithful if grade else None,
             "judgeReason": grade.reason if grade else None,
         }
+        if adapter is not None and passages is not None:
+            # Il modello base con gli stessi brani: l'adapter serve solo se fa meglio.
+            with base_model():
+                base_rag_answer, _ = generate(model, tokenizer, with_context(item.messages, passages))
+            base_rag_grade = judge.grade(item.question, base_rag_answer, item.expected, passages) if judge else None
+            base_rag_correct = base_rag_grade.correct if base_rag_grade else None
+            if base_rag_correct is None and item.expected is not None:
+                base_rag_correct = is_correct(base_rag_answer, item.expected, item.question)
+            result.update({"baseRagAnswer": base_rag_answer, "baseRagCorrect": base_rag_correct})
         if item.expected is None:
             result["correct"] = grade.correct if grade else None
             results.append(result)
@@ -211,11 +225,57 @@ def _run(ctx: RunContext) -> None:
     by_category = accuracy_by_category(results)
     if by_category:
         print("Per categoria: " + ", ".join(f"{c} {v['correct']}/{v['total']}" for c, v in by_category.items()), flush=True)
-    ctx.set_outputs(
-        metrics=evaluation_metrics(results, float(config.get("min_improvement_over_baseline_pct", 10)), judge_cost),
-        cost=judge_cost,
-        report={"byCategory": by_category} if by_category else None,
-    )
+    metrics = evaluation_metrics(results, float(config.get("min_improvement_over_baseline_pct", 10)), judge_cost)
+    report = {"byCategory": by_category} if by_category else {}
+    output_model = None
+    gain = adapter_gain(results)
+    if gain is not None:
+        metrics.append(gain["metric"])
+        report["adapterGain"] = {k: v for k, v in gain.items() if k != "metric"}
+        print(
+            f"Guadagno dell'adapter: {gain['adapter']:.0%} contro {gain['baseRag']:.0%} del modello base con RAG"
+            + ("" if gain["keepAdapter"] else " -> l'adapter non migliora: proposto il modello base con RAG"),
+            flush=True,
+        )
+        if not gain["keepAdapter"]:
+            output_model = {
+                "baseOnly": True,
+                "baseModel": spec.model.hf_repo,
+                "discardedAdapterJob": adapter.get("jobId"),
+                "reason": f"adapter {gain['adapter']:.0%}, modello base con RAG {gain['baseRag']:.0%}",
+            }
+    ctx.set_outputs(metrics=metrics, cost=judge_cost, report=report or None, model=output_model)
+
+
+def adapter_gain(results: list[dict]) -> dict | None:
+    """Accuratezza (domande con e senza risposta) dell'adapter con RAG e del
+    modello base con gli stessi brani, sulle domande giudicate per entrambi.
+    L'adapter si tiene solo se fa strettamente meglio."""
+    paired = [r for r in results if r.get("baseRagCorrect") is not None and r.get("correct") is not None]
+    if not paired:
+        return None
+    adapter = sum(bool(r["correct"]) for r in paired) / len(paired)
+    base_rag = sum(bool(r["baseRagCorrect"]) for r in paired) / len(paired)
+    keep = adapter > base_rag
+    by_category: dict[str, dict] = {}
+    for r in paired:
+        if r.get("category"):
+            entry = by_category.setdefault(r["category"], {"correct": 0, "total": 0})
+            entry["total"] += 1
+            entry["correct"] += bool(r["baseRagCorrect"])
+    return {
+        "adapter": round(adapter, 3),
+        "baseRag": round(base_rag, 3),
+        "questions": len(paired),
+        "keepAdapter": keep,
+        "byCategoryBaseRag": by_category,
+        "metric": {
+            "type": MetricType.adapter_gain.value,
+            "value": f"{(adapter - base_rag) * 100:+.0f} punti ({adapter:.0%} contro {base_rag:.0%} del modello base con RAG)"
+            + ("" if keep else ": proposto il modello base con RAG"),
+            "thresholdStatus": (ThresholdStatus.above if keep else ThresholdStatus.below).value,
+        },
+    }
 
 
 def accuracy_by_category(results: list[dict]) -> dict[str, dict]:

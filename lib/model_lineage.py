@@ -12,8 +12,11 @@ _VALID_OUTPUT_STATUSES = {PipelinePhaseStatus.gate_passed, PipelinePhaseStatus.c
 
 
 def input_model_for(phases: list[PipelinePhase], phase_index: int) -> dict | None:
-    """L'outputModel da cui parte la fase phase_index, None = modello originale."""
-    return _latest_output(phases, phase_index, "outputModel")
+    """L'outputModel da cui parte la fase phase_index, None = modello originale.
+    Un outputModel con "baseOnly" (la Valutazione ha visto che l'adapter non
+    batte il modello base con RAG) riporta al modello originale."""
+    model = _latest_output(phases, phase_index, "outputModel")
+    return None if model and model.get("baseOnly") else model
 
 
 def input_index_for(phases: list[PipelinePhase], phase_index: int) -> dict | None:
