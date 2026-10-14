@@ -57,6 +57,8 @@ DEFAULT_DATASTORE_ALIAS = "llma-s3"
 DEFAULT_MAX_MINUTES = 180
 MIN_MINUTES = 15
 DEFAULT_SYNC_SECONDS = 60
+# Dopo quanti minuti di OVH irraggiungibile un job in corso si dà per perso.
+DEFAULT_UNREACHABLE_MINUTES = 60
 LOG_TAIL_LINES = 20
 # Prezzi orari indicativi in euro (IVA esclusa) per unità di flavor, da
 # verificare nel pannello OVHcloud: LLMA_OVH_PRICE_<FLAVOR> li sostituisce
@@ -166,6 +168,35 @@ class CloudBackend(ExecutionBackend):
         return handle
 
     def poll(self, job: Job) -> RunStatus:
+        try:
+            status = self._poll(job)
+        except RunRejected as exc:
+            if exc.code != JobErrorCode.cloud_unavailable:
+                raise
+            # Rete o provider momentaneamente irraggiungibili: il job su OVH
+            # continua a girare, quindi non è un errore del run. Si riprova al
+            # prossimo controllo; solo un'assenza lunga diventa un errore.
+            return self._unreachable(job, exc)
+        self._update_state(job, unreachableSince=None)
+        return status
+
+    def _unreachable(self, job: Job, exc: RunRejected) -> RunStatus:
+        state = read_json(run_dir_for(job.id) / CLOUD_STATE_FILE) or {}
+        since = state.get("unreachableSince") or time.time()
+        self._update_state(job, unreachableSince=since)
+        limit = int(os.environ.get("LLMA_CLOUD_UNREACHABLE_MINUTES", DEFAULT_UNREACHABLE_MINUTES)) * 60
+        if time.time() - since >= limit:
+            return _failed(job, JobErrorCode.cloud_unavailable,
+                           f"OVHcloud irraggiungibile da oltre {limit // 60} minuti: {exc.message}")
+        return RunStatus(state=RunState.running, progress_percent=job.progressPercent or 0)
+
+    def _update_state(self, job: Job, **values) -> None:
+        path = run_dir_for(job.id) / CLOUD_STATE_FILE
+        state = read_json(path)
+        if state is not None and any(state.get(k) != v for k, v in values.items()):
+            write_json_atomic(path, {**state, **values})
+
+    def _poll(self, job: Job) -> RunStatus:
         info = self._client.get_job(job.externalRunId)
         if info is None:
             return _failed(job, JobErrorCode.runner_crashed, "Il job non esiste più su OVHcloud AI Training.")

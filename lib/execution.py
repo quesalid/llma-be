@@ -72,6 +72,15 @@ def advance_job(
     except Exception as exc:
         logger.exception("Errore non previsto avanzando il job %s", job.id)
         _mark_errored(job, phase, JobErrorCode.internal_error, f"{type(exc).__name__}: {exc}")
+    if job.status == JobStatus.errored and job.externalRunId is not None:
+        # Un job che finisce in errore mentre il suo run potrebbe essere ancora
+        # vivo (es. errore nel leggerne lo stato): si ferma il run, altrimenti
+        # continuerebbe a girare, e in cloud a costare, senza che nessuno ne
+        # raccolga i risultati.
+        try:
+            backend.cancel(job)
+        except Exception:
+            logger.warning("Impossibile fermare il run del job %s finito in errore", job.id, exc_info=True)
 
 
 def stop_job_run(job: Job, backend: ExecutionBackend) -> None:

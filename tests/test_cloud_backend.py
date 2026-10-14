@@ -287,3 +287,55 @@ def test_feasibility_does_not_need_redis():
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
 
     assert out.stdout.split() == ["False", "False"]
+
+
+class FlakyClient(FakeClient):
+    """Un client che a comando non raggiunge OVH (rete giù, DNS)."""
+
+    def __init__(self, states, error=None):
+        super().__init__(states)
+        self.error = error
+
+    def get_job(self, job_id):
+        if self.error is not None:
+            raise self.error
+        return super().get_job(job_id)
+
+
+def test_network_outage_keeps_the_job_running_until_the_limit(env, monkeypatch):
+    store, client = FakeStore(), FlakyClient(["RUNNING"])
+    backend = CloudBackend(CONFIG, client, store)
+    job = Job(id="J", progressPercent=40)
+    job.externalRunId = backend.submit(job, spec(env))
+    client.error = RunRejected(JobErrorCode.cloud_unavailable, "getaddrinfo failed")
+
+    assert backend.poll(job).state == RunState.running  # appena irraggiungibile: si aspetta
+
+    monkeypatch.setenv("LLMA_CLOUD_UNREACHABLE_MINUTES", "0")
+    status = backend.poll(job)
+    assert (status.state, status.error_code) == (RunState.failed, JobErrorCode.cloud_unavailable)
+
+
+def test_connection_comes_back_and_the_outage_is_forgotten(env, monkeypatch):
+    store, client = FakeStore(), FlakyClient(["RUNNING"])
+    backend = CloudBackend(CONFIG, client, store)
+    job = Job(id="J", progressPercent=40)
+    job.externalRunId = backend.submit(job, spec(env))
+    client.error = RunRejected(JobErrorCode.cloud_unavailable, "rete giù")
+    backend.poll(job)
+    client.error = None
+    backend.poll(job)
+
+    # Tornata la rete, il conteggio dell'interruzione si azzera.
+    assert json.loads((env / "runs" / "J" / "cloud.json").read_text())["unreachableSince"] is None
+
+
+def test_rejected_token_is_not_treated_as_an_outage(env):
+    store, client = FakeStore(), FlakyClient(["RUNNING"])
+    backend = CloudBackend(CONFIG, client, store)
+    job = Job(id="J")
+    job.externalRunId = backend.submit(job, spec(env))
+    client.error = RunRejected(JobErrorCode.cloud_auth_failed, "token rifiutato")
+
+    with pytest.raises(RunRejected):
+        backend.poll(job)

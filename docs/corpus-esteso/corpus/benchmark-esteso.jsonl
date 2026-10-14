@@ -12,7 +12,7 @@
 {"messages": [{"role": "user", "content": "Qual è l'indirizzo e-mail di Fabio Serra?"}, {"role": "assistant", "content": "L'indirizzo è fabio.serra@nordicacomponenti.it."}], "category": "diretta"}
 {"messages": [{"role": "user", "content": "Quanti giorni di ferie all'anno sono previsti?"}, {"role": "assistant", "content": "Sono previsti 26 giorni lavorativi di ferie all'anno."}], "category": "diretta"}
 {"messages": [{"role": "user", "content": "Quante ore di ROL ha un dipendente?"}, {"role": "assistant", "content": "Un dipendente ha 32 ore di ROL all'anno."}], "category": "diretta"}
-{"messages": [{"role": "user", "content": "Chi è l'RSPP?"}, {"role": "assistant", "content": "L'RSPP è Marta Guidi, interno 150."}], "category": "diretta"}
+{"messages": [{"role": "user", "content": "Chi è l'RSPP?"}, {"role": "assistant", "content": "L'RSPP è Marta Guidi."}], "category": "diretta"}
 {"messages": [{"role": "user", "content": "Qual è il numero da chiamare per un'emergenza in sede?"}, {"role": "assistant", "content": "Per un'emergenza si chiama l'interno 199."}], "category": "diretta"}
 {"messages": [{"role": "user", "content": "Per quanti mesi sono garantiti i prodotti?"}, {"role": "assistant", "content": "I prodotti sono garantiti 24 mesi dalla consegna."}], "category": "diretta"}
 {"messages": [{"role": "user", "content": "A che ora passa il corriere a ritirare le spedizioni?"}, {"role": "assistant", "content": "Il corriere ritira le spedizioni alle 16:00."}], "category": "diretta"}

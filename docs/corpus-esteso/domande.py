@@ -36,7 +36,7 @@ BENCHMARK = [
     ("Qual è l'indirizzo e-mail di Fabio Serra?", f"L'indirizzo è {persona_email('Fabio Serra')}.", "diretta"),
     ("Quanti giorni di ferie all'anno sono previsti?", f"Sono previsti {FERIE['giorni_annui']} giorni lavorativi di ferie all'anno.", "diretta"),
     ("Quante ore di ROL ha un dipendente?", f"Un dipendente ha {FERIE['rol_ore']} ore di ROL all'anno.", "diretta"),
-    ("Chi è l'RSPP?", f"L'RSPP è {SICUREZZA['rspp']}, interno {SICUREZZA['interno_rspp']}.", "diretta"),
+    ("Chi è l'RSPP?", f"L'RSPP è {SICUREZZA['rspp']}.", "diretta"),
     ("Qual è il numero da chiamare per un'emergenza in sede?", f"Per un'emergenza si chiama l'interno {SICUREZZA['emergenze']}.", "diretta"),
     ("Per quanti mesi sono garantiti i prodotti?", f"I prodotti sono garantiti {VENDITE['garanzia_mesi']} mesi dalla consegna.", "diretta"),
     ("A che ora passa il corriere a ritirare le spedizioni?", f"Il corriere ritira le spedizioni alle {LOGISTICA['ritiro_corriere']}.", "diretta"),
