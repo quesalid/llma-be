@@ -129,3 +129,51 @@ def test_hybrid_search_finds_what_embeddings_miss():
 
     assert index(hybrid=False).retrieve(question, 1)[0][0] != 2
     assert index(hybrid=True).retrieve(question, 1)[0][0] == 2
+
+
+def test_capitalized_terms_skip_sentence_starts():
+    from lib.runners.lexical import capitalized_terms
+
+    text = "Il buyer invia al reparto Qualità il modulo. Una NC critica avvisa la Direzione Generale."
+
+    assert capitalized_terms(text) == ["qualita", "nc", "direzione", "generale"]
+
+
+def test_section_of_a_cited_department_is_added():
+    from lib.runners.lexical import section_expansions
+
+    sections = ["Procedura › 4. Qualifica", "3. Schede › 3.4 Reparto Qualità", "2. Direzione e struttura", ""]
+    passages = ["Il buyer invia al reparto Qualità il modulo MOD-QL-03.", "Si avvisa la Direzione Generale."]
+
+    added = section_expansions(["A chi va il MOD-QL-03?", *passages], sections, exclude={0})
+
+    assert added == [1, 2]
+    assert section_expansions(["domanda"], sections, exclude={0}, limit=1) == []
+
+
+def test_retriever_adds_the_department_section(tmp_path):
+    pytest.importorskip("torch", reason="rag_index importa torch")
+    from lib.runners.rag_documents import Chunk
+    from lib.runners.rag_index import Retriever, VectorIndex
+
+    texts = ["Il MOD-QL-03 va inviato al reparto Qualità.", "Reparto Qualità: Paolo Neri, interno 104.", "Sede a Bologna."]
+    sections = ["Procedura › 4. Qualifica", "Schede › 3.4 Reparto Qualità", "1. L'azienda"]
+    chunks = [Chunk(i, "m.pdf", t, s) for i, (t, s) in enumerate(zip(texts, sections))]
+    embedder = FakeQueryEmbedder()
+    manifest = {"topK": 1, "minSimilarity": 0.0, "reranking": False, "hybridSearch": False,
+                "sectionExpansion": True, "embeddingModel": "x"}
+    retriever = Retriever(VectorIndex(chunks, embedder.embed(texts, "passage"), manifest), embedder)
+
+    retrieved = [i for i, _ in retriever.retrieve("A chi invio il MOD-QL-03 e a che interno?", 1)]
+
+    assert retrieved == [0, 1]
+    assert [i for i, _ in retriever.retrieve("A chi invio il MOD-QL-03?", 1, expand=False)] == [0]
+
+
+class FakeQueryEmbedder:
+    """La domanda somiglia solo al primo brano (quello della procedura)."""
+
+    def embed(self, texts, kind):
+        if kind == "query":
+            return np.array([[1.0, 0.0]] * len(texts))
+        return np.array([[1.0, 0.0] if i == 0 else [0.0, 1.0] for i in range(len(texts))])

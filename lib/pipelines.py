@@ -87,6 +87,7 @@ DEFAULT_PHASE_CONFIG: dict[PipelinePhaseType, dict[str, str | int | float]] = {
         "top_k": 5,
         "reranking_enabled": "active",
         "hybrid_search": "active",
+        "section_expansion": "active",
         "min_similarity_threshold": 0.7,
     },
     PipelinePhaseType.fine_tuning: {

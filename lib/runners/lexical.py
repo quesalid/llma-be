@@ -82,3 +82,67 @@ def reciprocal_rank_fusion(rankings: list[list[int]], k: int = RRF_K) -> list[in
         for position, item in enumerate(ranking):
             fused[item] = fused.get(item, 0.0) + 1.0 / (k + position + 1)
     return sorted(fused, key=lambda item: -fused[item])
+
+
+# --- Ampliamento per sezioni (domande che combinano più documenti) ---------
+#
+# Una domanda come "a chi va inviato il MOD-QL-03 e a che interno lo chiamo?"
+# ha la prima metà della risposta nella procedura ("al reparto Qualità") e la
+# seconda nella scheda del reparto, che non condivide parole con la domanda e
+# quindi non viene recuperata. Si aggiungono le sezioni il cui titolo contiene
+# un termine con la maiuscola (un nome proprio: reparto, ufficio, persona)
+# citato nella domanda o nei brani recuperati.
+
+EXPANSION_MAX = 2
+# Parole dei titoli che non identificano l'argomento della sezione.
+_GENERIC_TITLE_WORDS = frozenset({"reparto", "sezione", "capitolo", "parte", "allegato", "appendice"})
+_CAPITALIZED = re.compile(r"(?<![\w.])([A-ZÀ-Ý][\wÀ-ÿ'-]*)")
+_SENTENCE_START = re.compile(r"(?:^|[.!?:;\n]\s*|\(\s*)$")
+
+
+def _norm(word: str) -> str:
+    word = unicodedata.normalize("NFKD", word.lower())
+    return "".join(ch for ch in word if not unicodedata.combining(ch))
+
+
+def title_terms(section: str) -> set[str]:
+    """Le parole che identificano una sezione, dall'ultimo titolo del suo
+    percorso ("3. Schede › 3.4 Reparto Qualità" -> {"qualita"})."""
+    last = section.split(" › ")[-1] if section else ""
+    words = re.findall(r"[^\W\d_][\w'-]*", last)
+    return {_norm(w) for w in words if len(w) > 1 and _norm(w) not in STOPWORDS and _norm(w) not in _GENERIC_TITLE_WORDS}
+
+
+def capitalized_terms(text: str) -> list[str]:
+    """I termini con la maiuscola che non stanno a inizio frase (nomi
+    propri), nell'ordine in cui compaiono e senza ripetizioni."""
+    terms: list[str] = []
+    for match in _CAPITALIZED.finditer(text):
+        if _SENTENCE_START.search(text[: match.start()]):
+            continue
+        term = _norm(match.group(1))
+        if term not in terms and term not in STOPWORDS:
+            terms.append(term)
+    return terms
+
+
+def section_expansions(texts: list[str], sections: list[str], exclude: set[int], limit: int = EXPANSION_MAX) -> list[int]:
+    """Gli indici (al massimo limit) dei brani da aggiungere al contesto:
+    quelli il cui titolo di sezione contiene un nome proprio citato nei testi
+    (prima la domanda, poi i brani recuperati, nell'ordine). Uno per sezione."""
+    by_term: dict[str, list[int]] = {}
+    for index, section in enumerate(sections):
+        for term in title_terms(section):
+            by_term.setdefault(term, []).append(index)
+    chosen: list[int] = []
+    seen_sections = {sections[i] for i in exclude}
+    for text in texts:
+        for term in capitalized_terms(text):
+            for index in by_term.get(term, []):
+                if index in exclude or index in chosen or sections[index] in seen_sections:
+                    continue
+                chosen.append(index)
+                seen_sections.add(sections[index])
+                if len(chosen) == limit:
+                    return chosen
+    return chosen

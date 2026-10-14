@@ -22,7 +22,7 @@ import torch
 from transformers import AutoModel, AutoModelForSequenceClassification, AutoTokenizer
 
 from lib.runners.hf_download import download_model
-from lib.runners.lexical import BM25, reciprocal_rank_fusion
+from lib.runners.lexical import BM25, reciprocal_rank_fusion, section_expansions
 from lib.runners.rag_documents import Chunk  # noqa: F401  (riesportato)
 
 # Multilingue (italiano compreso) e abbastanza piccoli da girare anche su CPU.
@@ -159,7 +159,12 @@ class Retriever:
         self.lexical = BM25([c.text for c in index.chunks]) if index.manifest.get("hybridSearch") else None
 
     def retrieve(
-        self, query: str, k: int, apply_threshold: bool = True, rerank_candidates: int = RERANK_CANDIDATES
+        self,
+        query: str,
+        k: int,
+        apply_threshold: bool = True,
+        rerank_candidates: int = RERANK_CANDIDATES,
+        expand: bool = True,
     ) -> list[tuple[int, float]]:
         """I k frammenti più pertinenti. La soglia di similarità del manifest
         scarta i frammenti troppo lontani dalla domanda (meglio nessun
@@ -197,4 +202,15 @@ class Retriever:
                 fused = reciprocal_rank_fusion([[i for i, _ in reranked], [i for i, _ in candidates]])
                 reranked = [(i, by_id[i]) for i in fused]
             candidates = reranked
-        return candidates[:k]
+        top = candidates[:k]
+        if expand and self.index.manifest.get("sectionExpansion") and top:
+            # Le sezioni dei nomi propri citati (lib.runners.lexical): il
+            # secondo pezzo delle risposte che combinano più documenti.
+            extra = section_expansions(
+                [query, *(self.index.chunks[i].text for i, _ in top)],
+                [c.section for c in self.index.chunks],
+                exclude={i for i, _ in top},
+            )
+            scores = self.index.embeddings @ query_vector
+            top += [(i, float(scores[i])) for i in extra]
+        return top

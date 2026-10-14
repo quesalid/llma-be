@@ -25,7 +25,7 @@ from transformers import AutoModel, AutoModelForCausalLM, AutoModelForSequenceCl
 
 # Ricerca per parole chiave del RAG ibrido: lo stesso modulo della pipeline
 # (lib/runners/lexical.py), copiato nel pacchetto accanto a questo file.
-from lexical import BM25, reciprocal_rank_fusion
+from lexical import BM25, reciprocal_rank_fusion, section_expansions
 
 ROOT = Path(__file__).resolve().parent
 MANIFEST = json.loads((ROOT / "deployment.json").read_text(encoding="utf-8"))
@@ -99,7 +99,16 @@ class Retriever:
             # predilige i brani brevi domanda/risposta e può scartare la
             # sezione che contiene proprio i termini della domanda.
             top = reciprocal_rank_fusion([reranked, top]) if self.lexical is not None else reranked
-        return [self.chunks[i] for i in top[: self.manifest["topK"]]]
+        top = top[: self.manifest["topK"]]
+        if self.manifest.get("sectionExpansion") and top:
+            # Come nella pipeline (lib/runners/rag_index.py): le sezioni dei
+            # nomi propri citati, per le risposte che combinano più documenti.
+            top += section_expansions(
+                [*queries, *(self.chunks[i]["text"] for i in top)],
+                [c.get("section", "") for c in self.chunks],
+                exclude=set(top),
+            )
+        return [self.chunks[i] for i in top]
 
     @torch.no_grad()
     def rerank(self, query: str, texts: list[str]) -> np.ndarray:

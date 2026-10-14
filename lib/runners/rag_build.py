@@ -122,6 +122,9 @@ def build_index(all_files, config: dict, progress) -> tuple[VectorIndex, Retriev
             "reranking": reranking,
             "hybridSearch": hybrid,
             "chunkMode": chunk_mode,
+            # Solo con i brani per sezione: servono i titoli.
+            "sectionExpansion": chunk_mode == "sezioni"
+            and str(config.get("section_expansion", "active")) == "active",
             "topK": int(config.get("top_k", 5)),
             "minSimilarity": float(config.get("min_similarity_threshold", 0.7)),
             "chunkSize": chunk_size,
@@ -252,7 +255,9 @@ def measure_recall(retriever: Retriever, chunks: list[Chunk]) -> float | None:
     for _, sentence in probes:
         # Per verificare i primi RECALL_K basta riordinarne il doppio: con 50
         # candidati la misura su CPU richiedeva oltre dieci minuti.
-        retrieved = retriever.retrieve(sentence, RECALL_K, apply_threshold=False, rerank_candidates=2 * RECALL_K)
+        retrieved = retriever.retrieve(
+            sentence, RECALL_K, apply_threshold=False, rerank_candidates=2 * RECALL_K, expand=False
+        )
         if any(sentence in " ".join(chunks[i].text.split()) for i, _ in retrieved):
             hits += 1
     return hits / len(probes)
