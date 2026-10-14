@@ -24,6 +24,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 sys.path[:0] = [str(HERE), str(ROOT)]
 
+from reportlab import rl_config  # noqa: E402
 from reportlab.lib import colors  # noqa: E402
 from reportlab.lib.pagesizes import A4  # noqa: E402
 from reportlab.lib.styles import ParagraphStyle  # noqa: E402
@@ -38,6 +39,9 @@ from fatti import AZIENDA  # noqa: E402
 from lib.runners.answer_scoring import critical_tokens, normalize_tokens  # noqa: E402
 
 OUT = HERE / "corpus"
+# PDF identici a parità di contenuto (senza data di creazione e identificativi
+# casuali): rigenerare non cambia i file se i fatti non cambiano.
+rl_config.invariant = 1
 FONTS = "C:/Windows/Fonts/"
 
 
