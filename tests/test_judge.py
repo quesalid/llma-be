@@ -46,6 +46,14 @@ def test_without_expected_answer_only_abstaining_is_correct():
     assert "fedele" not in teacher.prompts[0]
 
 
+def test_abstaining_on_an_answerable_question_is_never_correct():
+    teacher = FakeTeacher([reply(si_astiene=True, corretta=True)])
+
+    grade = Judge(teacher).grade("Chi sostituisce la responsabile IT?", "Non dispongo di questa informazione.", "Fabio Serra", None)
+
+    assert (grade.abstained, grade.correct) == (True, False)
+
+
 def test_comparison_is_asked_in_both_orders():
     # Primo ordine: vince A (= la prima risposta); secondo ordine: vince B (= ancora la prima).
     teacher = FakeTeacher([reply(migliore="A"), reply(migliore="B")])

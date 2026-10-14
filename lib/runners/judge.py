@@ -70,9 +70,11 @@ class Judge:
         ]
         if expected is not None:
             criteria.append(
-                '"corretta": true se la risposta contiene i dati della risposta attesa (nomi, numeri, fatti) '
-                "senza contraddirla; la forma può essere diversa e anche solo il dato richiesto (per esempio "
-                "il solo nome) è corretto; un'astensione non è corretta"
+                '"corretta": true se la risposta dà, senza contraddire la risposta attesa, i dati che la '
+                "DOMANDA chiede (nomi, numeri, fatti). La risposta attesa può contenere dettagli in più che la "
+                "domanda non chiede: non servono, e la loro assenza non rende la risposta sbagliata. Basta anche "
+                "solo il dato richiesto (per esempio il solo nome); la forma può essere diversa. È sbagliata se "
+                "manca un dato chiesto, se ne dà uno diverso da quello atteso, o se si astiene"
             )
         if passages:
             criteria.append(
@@ -87,8 +89,16 @@ class Judge:
         if abstained is None:
             self.unreadable_replies += 1
             return None
+        if expected is None:
+            correct = abstained
+        elif abstained:
+            # Astenersi su una domanda che ha risposta è sempre sbagliato, anche
+            # se il giudice si contraddice segnandola "corretta".
+            correct = False
+        else:
+            correct = _flag(verdict.get("corretta"))
         return Grade(
-            correct=abstained if expected is None else _flag(verdict.get("corretta")),
+            correct=correct,
             faithful=_flag(verdict.get("fedele")) if passages else None,
             abstained=abstained,
             reason=str(verdict.get("motivo") or ""),
