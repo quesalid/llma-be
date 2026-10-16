@@ -11,7 +11,12 @@
       l'indice delle fasi precedenti; poi crea il job, che installa le
       dipendenze (lib/cloud/requirements-runner.txt) e lancia il runner;
     - poll chiede ogni SYNC_SECONDS una sincronizzazione del volume verso il
-      bucket (altrimenti avverrebbe solo a fine job) e legge status.json;
+      bucket (altrimenti avverrebbe solo a fine job) e legge status.json. Una
+      nuova sincronizzazione si chiede solo quando la precedente è finita:
+      OVH a volte ne lascia una ferma, e allora anche quella di fine job
+      resta in attesa e i risultati non arrivano nel bucket. Una
+      sincronizzazione ferma da LLMA_CLOUD_SYNC_STUCK_MINUTES chiude il run
+      con un errore, così la GPU non lavora per risultati che andrebbero persi;
     - collect_outputs scarica risultati e log nella cartella locale del run,
       riscrive i percorsi verso di essa e aggiunge al costo del run quello
       della GPU (durata x prezzo orario indicativo, LLMA_OVH_PRICE_<FLAVOR>).
@@ -26,6 +31,7 @@ import json
 import os
 import time
 import zipfile
+from datetime import datetime, timezone
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -59,6 +65,9 @@ MIN_MINUTES = 15
 DEFAULT_SYNC_SECONDS = 60
 # Dopo quanti minuti di OVH irraggiungibile un job in corso si dà per perso.
 DEFAULT_UNREACHABLE_MINUTES = 60
+# Dopo quanti minuti una sincronizzazione del volume ancora in corso è ferma.
+DEFAULT_SYNC_STUCK_MINUTES = 15
+SYNC_FINISHED_STATES = {"DONE", "FAILED", "ERROR", "INTERRUPTED"}
 LOG_TAIL_LINES = 20
 # Prezzi orari indicativi in euro (IVA esclusa) per unità di flavor, da
 # verificare nel pannello OVHcloud: LLMA_OVH_PRICE_<FLAVOR> li sostituisce
@@ -204,7 +213,16 @@ class CloudBackend(ExecutionBackend):
         prefix = remote_prefix(job.id)
 
         if state in RUNNING_STATES:
-            self._push_if_due(job)
+            stuck = _stuck_push_minutes(info)
+            limit = int(os.environ.get("LLMA_CLOUD_SYNC_STUCK_MINUTES", DEFAULT_SYNC_STUCK_MINUTES))
+            if stuck is not None and stuck >= limit:
+                return _failed(
+                    job, JobErrorCode.cloud_unavailable,
+                    f"La sincronizzazione del volume verso il bucket è ferma su OVHcloud da {stuck:.0f} minuti: "
+                    "anche i risultati di fine job non arriverebbero. Il job viene fermato; riavvia la fase.",
+                )
+            if stuck is None:
+                self._push_if_due(job)
             status = self._store.read_json(prefix + STATUS_FILE)
             progress = status.get("progress", job.progressPercent or 0) if status else (job.progressPercent or 0)
             return RunStatus(state=RunState.running, progress_percent=progress)
@@ -238,7 +256,14 @@ class CloudBackend(ExecutionBackend):
     def cancel(self, job: Job) -> None:
         handle = job.externalRunId or (read_json(run_dir_for(job.id) / CLOUD_STATE_FILE) or {}).get("jobId")
         if handle:
-            self._client.kill_job(handle)
+            try:
+                self._client.kill_job(handle)
+            except RunRejected as exc:
+                if exc.code != JobErrorCode.cloud_unavailable:
+                    raise
+                # Es. un job in FINALIZING non si può fermare: lo chiude OVH
+                # a fine copia o alla durata massima.
+                print(f"Job OVH {handle} non fermato: {exc.message}", flush=True)
 
     def collect_outputs(self, job: Job, spec: RunSpec) -> RunOutputs:
         local_dir = run_dir_for(job.id)
@@ -452,6 +477,25 @@ def _require_dir(path: str, what: str) -> None:
         raise RunRejected(
             JobErrorCode.run_failed, f"Non trovo {what} in {path}: la fase che lo ha prodotto va rieseguita."
         )
+
+
+def _stuck_push_minutes(info: dict) -> float | None:
+    """Da quanti minuti è in corso l'ultima sincronizzazione verso il bucket
+    (None se non ce n'è una in corso)."""
+    pushes = [
+        d for d in (info.get("status") or {}).get("dataSync") or []
+        if (d.get("spec") or {}).get("direction") == "push"
+    ]
+    if not pushes:
+        return None
+    last = max(pushes, key=lambda d: d.get("createdAt") or "")
+    if ((last.get("status") or {}).get("state") or "") in SYNC_FINISHED_STATES:
+        return None
+    try:
+        created = datetime.fromisoformat(str(last["createdAt"]).replace("Z", "+00:00"))
+    except (KeyError, ValueError):
+        return None
+    return (datetime.now(timezone.utc) - created).total_seconds() / 60
 
 
 def _duration_seconds(info: dict) -> float:

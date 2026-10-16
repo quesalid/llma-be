@@ -1,6 +1,7 @@
 import io
 import json
 import zipfile
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -65,6 +66,7 @@ class FakeClient:
         self.killed: list[str] = []
         self.datastores: list[str] = []
         self.duration = "0"
+        self.data_sync: list[dict] = []
 
     def ensure_s3_datastore(self, alias, endpoint, region, access_key, secret_key):
         self.datastores.append(alias)
@@ -75,7 +77,7 @@ class FakeClient:
 
     def get_job(self, job_id):
         state = self.states.pop(0) if len(self.states) > 1 else self.states[0]
-        return {"id": job_id, "status": {"state": state, "duration": self.duration}}
+        return {"id": job_id, "status": {"state": state, "duration": self.duration, "dataSync": self.data_sync}}
 
     def kill_job(self, job_id):
         self.killed.append(job_id)
@@ -339,3 +341,37 @@ def test_rejected_token_is_not_treated_as_an_outage(env):
 
     with pytest.raises(RunRejected):
         backend.poll(job)
+
+
+def _sync(state: str, minutes_ago: float) -> dict:
+    created = datetime.now(timezone.utc) - timedelta(minutes=minutes_ago)
+    return {"createdAt": created.isoformat().replace("+00:00", "Z"), "spec": {"direction": "push", "manual": True},
+            "status": {"state": state}}
+
+
+def test_no_new_sync_while_the_previous_one_is_running(env):
+    backend, _, client, job = started(env, ["RUNNING"])
+    client.data_sync = [_sync("DONE", 5), _sync("RUNNING", 1)]
+
+    assert backend.poll(job).state == RunState.running
+    assert client.pushes == []
+
+
+def test_a_stuck_sync_stops_the_run_instead_of_losing_its_results(env):
+    backend, _, client, job = started(env, ["RUNNING"])
+    client.data_sync = [_sync("RUNNING", 20)]
+
+    status = backend.poll(job)
+
+    assert (status.state, status.error_code) == (RunState.failed, JobErrorCode.cloud_unavailable)
+    assert "ferma" in status.error
+
+
+def test_cancel_of_a_job_that_cannot_be_stopped_does_not_fail(env):
+    backend, _, client, job = started(env, ["FINALIZING"])
+
+    def refuse(job_id):
+        raise RunRejected(JobErrorCode.cloud_unavailable, "HTTP 400: job can't be stopped")
+
+    client.kill_job = refuse
+    backend.cancel(job)
