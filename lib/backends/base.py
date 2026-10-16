@@ -36,6 +36,9 @@ class RunSpec:
     # giudice): {option, apiKeyEncrypted}. La chiave resta cifrata: la
     # decifra il runner (lib.teacher.teacher_client_from_spec).
     teacher: dict | None = None
+    # Il profilo del compito della pipeline (lib.task_profile), completo dei
+    # valori predefiniti.
+    task_profile: dict | None = None
 
 
 class RunState(str, enum.Enum):

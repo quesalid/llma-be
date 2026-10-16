@@ -69,4 +69,5 @@ def spec_from_dict(data: dict) -> RunSpec:
         input_model=data.get("input_model"),
         input_index=data.get("input_index"),
         teacher=data.get("teacher"),
+        task_profile=data.get("task_profile"),
     )

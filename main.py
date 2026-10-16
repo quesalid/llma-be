@@ -69,7 +69,9 @@ from lib.pipelines import (
     get_pipeline_detail,
     seed_phase_type_defaults,
     update_phase_config,
+    update_task_profile,
 )
+from lib.task_profile import TaskProfile
 from lib.security import (
     JWT_MAX_SESSION_HOURS,
     TokenPayload,
@@ -269,6 +271,8 @@ class CreatePipelineRequest(BaseModel):
     # Repo HF del modello student scelto nel wizard (GET /api/student-models);
     # assente = il default del tier.
     agentModel: str | None = None
+    # Profilo del compito (lib.task_profile); assente = lo scopo è la descrizione.
+    taskProfile: TaskProfile | None = None
 
 """
     Endpoint for creating a new pipeline.
@@ -302,6 +306,7 @@ async def api_create_pipeline(
             budget=payload.budget,
             modelClass=payload.modelClass,
             agentModel=payload.agentModel,
+            taskProfile=payload.taskProfile,
         )
     except ModelClassNotFoundError:
         raise HTTPException(status_code=404, detail="Model class not found")
@@ -695,6 +700,21 @@ class ChooseStudentRequest(BaseModel):
     si avvia come le altre fasi, con phase_index = -1 negli endpoint delle
     fasi (compute-estimate, start, job, pause, resume).
 """
+@app.put("/api/pipelines/{pipeline_id}/task-profile")
+async def api_update_task_profile(
+    pipeline_id: str,
+    payload: TaskProfile,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        return await update_task_profile(db, user, pipeline_id, payload)
+    except PipelineNotFoundError:
+        raise HTTPException(status_code=404, detail="Pipeline not found")
+    except PipelineNotOwnedError:
+        raise HTTPException(status_code=403, detail="Not authorized for this pipeline")
+
+
 @app.get("/api/pipelines/{pipeline_id}/student-trial")
 async def api_get_student_trial(
     pipeline_id: str, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)

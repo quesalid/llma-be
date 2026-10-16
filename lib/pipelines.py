@@ -25,6 +25,7 @@ from lib.models import (
     User,
 )
 from lib.student_models import resolve_student_model, snapshot_for
+from lib.task_profile import TaskProfile, profile_for
 from lib.teacher import TEACHER_MODEL_DISPLAY_NAME, TeacherModelOption  # noqa: F401  (riesportati per main)
 
 
@@ -173,6 +174,7 @@ async def create_pipeline(
     budget: float,
     modelClass: str | None,
     agentModel: str | None = None,
+    taskProfile: TaskProfile | None = None,
 ) -> Pipeline:
     # Il modello scelto nel wizard per il tier, oppure il default del tier
     # (StudentModelNotAvailableError se non è nel catalogo o il tier è vuoto).
@@ -211,6 +213,7 @@ async def create_pipeline(
         teacherModel=TEACHER_MODEL_DISPLAY_NAME[teacherModel],
         budget=budget,
         teacherApiKeyEncrypted=encrypt_secret(teacherApiKey),
+        taskProfile=taskProfile.model_dump() if taskProfile else None,
     )
     db.add(pipeline)
 
@@ -259,6 +262,7 @@ async def get_pipeline_detail(db: AsyncSession, pipeline_id: str) -> dict | None
         "agentModel": pipeline.agentModel,
         "teacherModel": pipeline.teacherModel,
         "budget": pipeline.budget,
+        "taskProfile": profile_for(pipeline.taskProfile, pipeline.description),
     }
 
     # Il frontend si aspetta modelClass solo dopo che la fase Popolazione è stata
@@ -274,6 +278,19 @@ async def get_pipeline_detail(db: AsyncSession, pipeline_id: str) -> dict | None
         }
 
     return detail
+
+
+async def update_task_profile(db: AsyncSession, user: User, pipeline_id: str, profile: TaskProfile) -> dict:
+    """Sostituisce il profilo del compito; vale per i run che partono dopo."""
+    pipeline = await db.get(Pipeline, pipeline_id)
+    if pipeline is None:
+        raise PipelineNotFoundError(pipeline_id)
+    if pipeline_id not in user.ownedPipelines:
+        raise PipelineNotOwnedError(pipeline_id)
+    pipeline.taskProfile = profile.model_dump()
+    pipeline.updatedAt = datetime.now(timezone.utc)
+    await db.commit()
+    return profile_for(pipeline.taskProfile, pipeline.description)
 
 
 async def delete_pipeline(db: AsyncSession, user: User, pipeline_id: str) -> None:

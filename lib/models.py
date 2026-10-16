@@ -133,6 +133,9 @@ class Pipeline(Base):
     # Cifrata con lib.crypto (Fernet) — mai esposta in nessuna risposta API, letta
     # solo quando la fase Distillazione dovrà davvero chiamare il teacher model.
     teacherApiKeyEncrypted: Mapped[str | None] = mapped_column(default=None)
+    # Profilo del compito (lib.task_profile): {purpose, audience, language,
+    # exampleRequests}. None = pipeline creata prima del profilo.
+    taskProfile: Mapped[dict | None] = mapped_column(JSON, default=None)
 
 
 class PipelineCorpusDocument(Base):
