@@ -38,7 +38,7 @@ MAX_PAIRS_PER_CHUNK = 5
 MIN_CHUNK_WORDS = 30
 
 SYSTEM_PROMPT = (
-    "Prepari dati di addestramento per un assistente aziendale. Dato un brano di documentazione, scrivi "
+    "Prepari dati di addestramento per un assistente che risponde usando una documentazione. Dato un brano, scrivi "
     "domande che un utente potrebbe realmente porre e le risposte corrette, basate esclusivamente sul brano. "
     "Le risposte devono essere complete, precise e comprensibili da sole: non citare \"il brano\" o \"il "
     "testo\". Scrivi nella lingua del brano. Rispondi solo con JSON nel formato "

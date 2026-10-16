@@ -35,6 +35,8 @@ from lib.runners.hf_download import download_model
 
 PACKAGE_TEMPLATE = Path(__file__).resolve().parents[1] / "deploy_package"
 PACKAGE_VERSION = "1"
+# Domanda degli esempi del README quando il profilo del compito non ne ha.
+DEFAULT_EXAMPLE_REQUEST = "Che cosa puoi fare per me?"
 DOCKER_BUILD_TIMEOUT_SECONDS = 3600
 
 
@@ -81,6 +83,8 @@ def run(ctx: RunContext) -> None:
         "modelDtype": "bfloat16",
         "rag": rag,
         "contextInstruction": CONTEXT_INSTRUCTION,
+        # La prima richiesta d'esempio del profilo del compito, per gli esempi del README.
+        "exampleRequest": next(iter((spec.task_profile or {}).get("exampleRequests") or []), DEFAULT_EXAMPLE_REQUEST),
         "createdAt": datetime.now(timezone.utc).isoformat(),
     }
     (package / "deployment.json").write_text(json.dumps(manifest, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -186,6 +190,8 @@ def _sha256_files(files: list[Path]) -> str:
 
 
 def _readme(manifest: dict, deployment_format: DeploymentFormat) -> str:
+    example = manifest.get("exampleRequest") or DEFAULT_EXAMPLE_REQUEST
+    request = json.dumps({"messages": [{"role": "user", "content": example}]}, ensure_ascii=False).replace("'", "'\\''")
     lines = [
         f"# {manifest['name']}",
         "",
@@ -229,13 +235,13 @@ def _readme(manifest: dict, deployment_format: DeploymentFormat) -> str:
             "",
             "```",
             "curl http://localhost:8000/v1/chat/completions -H \"Content-Type: application/json\" \\",
-            '  -d \'{"messages": [{"role": "user", "content": "Chi dirige il reparto IT?"}]}\'',
+            f"  -d '{request}'",
             "```",
             "",
             "Con l'SDK ufficiale OpenAI (`pip install openai`), domanda singola o conversazione interattiva:",
             "",
             "```",
-            'python client_example.py "Chi dirige il reparto IT?"',
+            "python client_example.py " + json.dumps(example, ensure_ascii=False),
             "python client_example.py --url http://localhost:8000/v1",
             "```",
         ]

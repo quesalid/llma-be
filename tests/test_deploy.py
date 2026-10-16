@@ -65,3 +65,16 @@ def test_readme_explains_how_to_run_each_format():
 
     assert "docker run -p 8000:8000 p-agent" in docker and "/v1/chat/completions" in docker
     assert "AutoModelForCausalLM.from_pretrained" in weights and "docker" not in weights
+
+
+def test_readme_examples_use_a_request_from_the_task_profile():
+    manifest = {
+        "name": "p-agent", "pipelineId": "p", "baseModel": "org/m", "adapterFromJob": None,
+        "modelDtype": "bfloat16", "modelSha256": "abc", "rag": None, "exampleRequest": "Com'è la procedura?",
+    }
+
+    readme = deploy._readme(manifest, DeploymentFormat.docker_container)
+
+    # L'apostrofo è protetto dentro gli apici del comando curl.
+    assert "Com'\\''è la procedura?" in readme
+    assert 'python client_example.py "Com\'è la procedura?"' in readme

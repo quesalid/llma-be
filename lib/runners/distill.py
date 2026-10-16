@@ -6,8 +6,11 @@
     - generation_mode "piano" (predefinito): esempi progettati dalla mappa
       del corpus (lib.runners.example_plan), divisi per entità, con
       iperparametri dal piano (hyperparameters "auto") e la copertura dei
-      fatti come metrica; num_synthetic_prompts ne è il tetto. "libero": la
-      generazione di coppie per brano descritta qui sotto.
+      fatti come metrica; num_synthetic_prompts ne è il tetto. I tipi di
+      domanda li propone il teacher dal profilo del compito e dal corpus
+      (example_types "auto") oppure li fissa l'utente nello stesso
+      parametro ("nome: descrizione; ..."); il report li riporta in quella
+      forma. "libero": la generazione di coppie per brano descritta qui sotto.
     - Parametri della fase: num_synthetic_prompts (coppie da generare),
       teacher_temperature, learning_rate, epochs, batch_size ("auto" o il
       numero di esempi per aggiornamento dei pesi), seed ("random" o un numero).
@@ -40,7 +43,7 @@ from lib.models import JobErrorCode, MetricType, ThresholdStatus
 from lib.runners.abstention import generate_abstention_examples, read_questions
 from lib.runners.context import RunContext
 from lib.runners.evaluate import load_benchmark
-from lib.runners.example_plan import build_plan
+from lib.runners.example_plan import NEAR_MISS, build_plan, parse_types_param, types_text
 from lib.runners.distill_data import (
     add_retrieved_context,
     adopt_previous_attempt,
@@ -203,6 +206,7 @@ def _run_planned(ctx: RunContext, teacher, budget: float | None, chunks, config:
     plan = build_plan(
         teacher, chunks, ctx.run_dir,
         budget_eur=budget, max_examples=cap, excluded_questions=excluded, seed=_seed(ctx, config),
+        profile=spec.task_profile, types=parse_types_param(config.get("example_types")),
         on_progress=lambda done, total: ctx.report_progress(
             2 + (GENERATION_PROGRESS_END - 2) * done / total, f"mappa del corpus: sezione {done}/{total}"
         ),
@@ -211,6 +215,7 @@ def _run_planned(ctx: RunContext, teacher, budget: float | None, chunks, config:
         with open(ctx.run_dir / name, "w", encoding="utf-8") as file:
             for row in rows:
                 file.write(json.dumps(row, ensure_ascii=False) + "\n")
+    print(f"Tipi di domanda ({plan.types_source}): {types_text(plan.types)}", flush=True)
     print(
         f"Piano: {len(plan.facts)} fatti da {len(chunks)} sezioni; {len(plan.train)} esempi di addestramento e "
         f"{len(plan.eval)} di verifica (entità mai viste); per tipo: {plan.counts}; copertura dei fatti "
@@ -226,7 +231,7 @@ def _run_planned(ctx: RunContext, teacher, budget: float | None, chunks, config:
         )
 
     # Le domande quasi vere servono anche al fine-tuning (lib.runners.abstention).
-    abstention = [r for r in plan.train if r["type"] == "quasi_vera"]
+    abstention = [r for r in plan.train if r["type"] == NEAR_MISS]
     abstention_path = ctx.run_dir / ABSTENTION_FILE
     with open(abstention_path, "w", encoding="utf-8") as file:
         for row in abstention:
@@ -255,7 +260,8 @@ def _run_planned(ctx: RunContext, teacher, budget: float | None, chunks, config:
         model=result.model,
         cost=cost,
         report={"plan": plan.counts, "facts": len(plan.facts), "train": len(plan.train), "eval": len(plan.eval),
-                "coverage": round(plan.coverage, 3)},
+                "coverage": round(plan.coverage, 3), "exampleTypes": types_text(plan.types),
+                "exampleTypesSource": plan.types_source},
     )
 
 

@@ -75,6 +75,7 @@ SIMPLE_START_PHASE_TYPES = {
 DEFAULT_PHASE_CONFIG: dict[PipelinePhaseType, dict[str, str | int | float]] = {
     PipelinePhaseType.distillation: {
         "generation_mode": "piano",
+        "example_types": "auto",
         "hyperparameters": "auto",
         "num_synthetic_prompts": 3000,
         "teacher_temperature": 0.9,

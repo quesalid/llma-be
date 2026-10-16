@@ -1,7 +1,7 @@
 import json
 
 from lib.runners.abstention import ABSTENTION_ANSWER
-from lib.runners.example_plan import build_plan
+from lib.runners.example_plan import DEFAULT_TYPES, build_plan, normalize_types, parse_types_param, types_text
 from lib.runners.rag_documents import Chunk
 from lib.runners.rag_prompt import CONTEXT_INSTRUCTION
 from lib.teacher import TeacherClient, TeacherModelOption
@@ -39,19 +39,32 @@ MAP = {
         {"entita": "MOD-QL-03", "tipo": "modulo", "attributo": "inviato a", "valore": "reparto Qualità"},
     ], "domande": [
         {"domanda": "A chi si manda il MOD-QL-03?", "risposta": "Al reparto Qualità.", "tipo": "sigla"},
+        {"domanda": "Come si qualifica un fornitore?", "risposta": "Con il modulo.", "tipo": "procedura"},
+        {"domanda": "Quanto dura la qualifica?", "risposta": "Circa dieci giorni lavorativi.", "tipo": "durata"},
     ]},
 }
 
 
+TYPES = {"tipi": [
+    {"nome": "Diretta", "descrizione": "un dato puntuale", "risposta": "breve", "esempio": "Qual è l'interno di X?"},
+    {"nome": "ruolo", "descrizione": "chi ricopre un ruolo", "risposta": "breve"},
+    {"nome": "sigla", "descrizione": "moduli e codici", "risposta": "breve"},
+    {"nome": "quasi_vera", "descrizione": "riservato ai meccanismi", "risposta": "breve"},
+]}
+
+
 class RoutingTeacher(TeacherClient):
-    def __init__(self):
+    def __init__(self, types=TYPES):
         super().__init__(TeacherModelOption.mistral_large, "k")
         self.prompts: list[str] = []
+        self.types = types
 
     def chat(self, messages, system=None, max_tokens=4096, temperature=None, json_mode=False):
         prompt = messages[-1]["content"]
         self.prompts.append(prompt)
-        if prompt.startswith("Sezione"):
+        if "Proponi da" in prompt:
+            return json.dumps(self.types)
+        if "Sezione (da" in prompt:
             chunk = next(c for c in CHUNKS if c.text in prompt)
             return json.dumps(MAP[chunk.id])
         if "contengono la risposta" in prompt:
@@ -90,6 +103,49 @@ def test_plan_resumes_without_paying_the_teacher_again(tmp_path):
 
     # Mappa e formulazioni sono salvate: restano solo le verifiche delle astensioni.
     assert all("contengono la risposta" in p for p in second.prompts)
+
+
+def test_question_types_come_from_the_teacher_and_the_task_profile(tmp_path):
+    teacher = RoutingTeacher()
+    profile = {"purpose": "Aiuta i buyer con fornitori e moduli", "audience": "", "language": "en",
+               "exampleRequests": ["Chi qualifica un fornitore?"]}
+
+    plan = build_plan(teacher, CHUNKS, tmp_path, budget_eur=None, max_examples=50, excluded_questions=[], seed=1,
+                      profile=profile)
+
+    survey = next(p for p in teacher.prompts if "Proponi da" in p)
+    section = next(p for p in teacher.prompts if "Sezione (da" in p)
+    assert "Aiuta i buyer" in survey and "manuale.pdf – 3.4 Reparto Qualità" in survey
+    assert plan.types_source == "teacher"
+    # Nomi normalizzati; i tipi dei meccanismi (quasi_vera) non si possono proporre.
+    assert [t["nome"] for t in plan.types] == ["diretta", "ruolo", "sigla"]
+    assert '"ruolo": chi ricopre un ruolo' in section and "in inglese" in section
+    assert "Aiuta i buyer" in section
+
+
+def test_user_types_replace_the_proposal_and_bad_replies_fall_back_to_general_types(tmp_path):
+    fixed = parse_types_param("ruolo: chi ricopre un ruolo; procedura: come si fa [elenco]")
+    teacher = RoutingTeacher()
+    (tmp_path / "u").mkdir()
+    (tmp_path / "f").mkdir()
+
+    plan = build_plan(teacher, CHUNKS, tmp_path / "u", budget_eur=None, max_examples=50, excluded_questions=[],
+                      seed=1, types=fixed)
+    fallback = build_plan(RoutingTeacher(types={"tipi": "nessuno"}), CHUNKS, tmp_path / "f", budget_eur=None,
+                          max_examples=50, excluded_questions=[], seed=1)
+
+    assert plan.types_source == "utente" and not any("Proponi da" in p for p in teacher.prompts)
+    assert types_text(plan.types) == "ruolo: chi ricopre un ruolo; procedura: come si fa [elenco]"
+    # La "procedura" del fake ha una risposta di poche parole: scartata perché incompleta.
+    assert plan.counts["procedura"] == 0 and plan.counts["ruolo"] >= 1
+    # Le domande di un tipo che non è tra quelli scelti si scartano.
+    assert "durata" not in plan.counts and not any(r["type"] == "durata" for r in plan.train + plan.eval)
+    assert fallback.types_source == "predefiniti" and fallback.types == DEFAULT_TYPES
+
+
+def test_types_parameter():
+    assert parse_types_param("auto") is None and parse_types_param("") is None
+    assert normalize_types(parse_types_param("solo: uno")) == []  # ne servono almeno due
 
 
 def test_held_out_examples_never_share_an_entity_with_training(tmp_path):

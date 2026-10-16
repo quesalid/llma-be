@@ -22,7 +22,8 @@ from dataclasses import dataclass
 from lib.teacher import TeacherClient
 
 JUDGE_SYSTEM = (
-    "Sei un valutatore rigoroso e imparziale delle risposte di un assistente aziendale. "
+    "Sei un valutatore rigoroso e imparziale delle risposte di un assistente che risponde usando una "
+    "documentazione. "
     "Rispondi soltanto con un oggetto JSON, senza testo prima o dopo."
 )
 _FENCE = re.compile(r"^```(?:json)?\s*|\s*```$")
@@ -57,7 +58,7 @@ class Judge:
         if expected is not None:
             parts.append(f"Risposta attesa (riferimento): {expected}")
         else:
-            parts.append("La domanda NON ha risposta nelle informazioni dell'azienda.")
+            parts.append("La domanda NON ha risposta nella documentazione.")
         if passages:
             parts.append("Brani forniti all'assistente:\n" + "\n\n".join(f"[{i}] {p}" for i, p in enumerate(passages, 1)))
         parts.append(f"Risposta dell'assistente: {answer}")
@@ -140,7 +141,7 @@ class Judge:
         if avoid:
             already = "Non ripetere queste domande, già scritte:\n" + "\n".join(f"- {q}" for q in avoid[-50:]) + "\n\n"
         verdict = self._ask(
-            "Ecco domande e risposte di riferimento sui documenti di un'azienda:\n"
+            "Ecco domande e risposte di riferimento su una documentazione:\n"
             f"{sample}\n\n{already}"
             f"Scrivi {count} domande nuove, nello stesso ambito e nello stesso stile, a cui NON si può rispondere "
             "con queste informazioni: riguardano persone, uffici, numeri, date o procedure plausibili ma che non "
