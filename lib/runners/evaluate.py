@@ -10,6 +10,14 @@
       Al massimo benchmark_size domande con risposta. Le righe con
       "unanswerable": true sono domande senza risposta nel corpus, per
       misurare l'astensione; se non ce ne sono, le genera il teacher.
+    - Parti del benchmark: ogni domanda è "sviluppo" o "verifica" (campo
+      "split" della riga; altrimenti, in ogni categoria, il VERIFICATION_SHARE
+      delle domande con l'hash più basso va in verifica: divisione stabile e
+      bilanciata tra le categorie). benchmark_split sceglie
+      la parte: "sviluppo" (predefinita) mentre si correggono parametri e
+      dati, "verifica" una volta sola alla fine per una misura non
+      influenzata dalle correzioni, "tutto" per entrambe. L'analisi
+      preliminare usa sempre la parte di sviluppo.
     - Punteggio sui dati della risposta attesa (numeri, nomi, parole che la
       domanda non contiene già: lib.runners.answer_scoring) e, se la pipeline
       ha un teacher, il suo giudizio (lib.runners.judge), che prevale.
@@ -25,9 +33,11 @@
       dal modello base le fasi successive, Deployment compreso.
     - Dettaglio domanda per domanda in run_dir/evaluation.jsonl.
 """
+import hashlib
 import json
 import math
 import os
+import re
 from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
@@ -63,6 +73,11 @@ FALSE_ABSTENTION_TARGET = 0.1
 FALSE_ABSTENTION_LIMIT = 0.2
 
 
+# Parti del benchmark (select_split).
+DEVELOPMENT, VERIFICATION, ALL_SPLITS = "sviluppo", "verifica", "tutto"
+BENCHMARK_SPLITS = (DEVELOPMENT, VERIFICATION, ALL_SPLITS)
+VERIFICATION_SHARE = 0.3
+
 @dataclass
 class BenchmarkItem:
     messages: list[dict]  # la conversazione fino all'ultima domanda dell'utente
@@ -70,6 +85,7 @@ class BenchmarkItem:
     # Il tipo di domanda, se il benchmark lo indica ("category": es. "sigla",
     # "multi_documento"): l'accuratezza si riporta anche per categoria.
     category: str | None = None
+    split: str | None = "sviluppo"  # "sviluppo" o "verifica", vedi select_split
 
     @property
     def question(self) -> str:
@@ -95,6 +111,9 @@ def _run(ctx: RunContext) -> None:
 
     ctx.report_progress(1, "lettura del benchmark")
     items, source = load_benchmark(get_corpus_storage().local_files(spec.pipeline_id))
+    split = str(config.get("benchmark_split", DEVELOPMENT))
+    items, split = select_split(items, split)
+    source += f" (parte: {split})"
     answerable = [item for item in items if item.expected is not None][: int(config.get("benchmark_size", 150))]
     unanswerable = [item for item in items if item.expected is None]
     seen = (spec.input_model or {}).get("abstentionQuestions", [])
@@ -226,7 +245,9 @@ def _run(ctx: RunContext) -> None:
     if by_category:
         print("Per categoria: " + ", ".join(f"{c} {v['correct']}/{v['total']}" for c, v in by_category.items()), flush=True)
     metrics = evaluation_metrics(results, float(config.get("min_improvement_over_baseline_pct", 10)), judge_cost)
-    report = {"byCategory": by_category} if by_category else {}
+    report = {"benchmarkSplit": split, "questions": len(results)}
+    if by_category:
+        report["byCategory"] = by_category
     output_model = None
     gain = adapter_gain(results)
     if gain is not None:
@@ -323,6 +344,7 @@ def load_benchmark(corpus_files: list[Path]) -> tuple[list[BenchmarkItem], str]:
                 item = _benchmark_item(line)
                 if item is not None:
                     items.append(item)
+        _assign_splits(items)
     else:
         source = "esempi tenuti da parte dal fine-tuning (nessun file benchmark nel corpus)"
         items = [_split(conversation) for conversation in load_sft_dataset(training_files(corpus_files), seed=SEED).eval]
@@ -331,7 +353,58 @@ def load_benchmark(corpus_files: list[Path]) -> tuple[list[BenchmarkItem], str]:
     return items, source
 
 
+def select_split(items: list[BenchmarkItem], split: str) -> tuple[list[BenchmarkItem], str]:
+    """Le domande della parte scelta ("sviluppo", "verifica" o "tutto") e il
+    nome della parte usata: se la parte non ha domande con risposta (benchmark
+    molto piccolo) si usa tutto il benchmark."""
+    if split not in BENCHMARK_SPLITS:
+        raise RunRejected(JobErrorCode.run_failed,
+                          f"benchmark_split {split!r} non valido: ammessi {', '.join(BENCHMARK_SPLITS)}.")
+    if split == ALL_SPLITS:
+        return items, split
+    chosen = [item for item in items if item.split == split]
+    if not any(item.expected is not None for item in chosen):
+        print(f"Attenzione: la parte {split!r} del benchmark non ha domande con risposta, uso tutto il benchmark",
+              flush=True)
+        return items, ALL_SPLITS
+    return chosen, split
+
+
+def _declared_split(record: dict) -> str | None:
+    declared = str(record.get("split") or "").strip().lower()
+    if declared in (DEVELOPMENT, "dev", "development"):
+        return DEVELOPMENT
+    if declared in (VERIFICATION, "test"):
+        return VERIFICATION
+    return None
+
+
+def _assign_splits(items: list[BenchmarkItem]) -> None:
+    """Le domande senza "split" dichiarato: in ogni categoria, il
+    VERIFICATION_SHARE con l'hash della domanda più basso va in verifica."""
+    by_category: dict[str | None, list[BenchmarkItem]] = {}
+    for item in items:
+        if item.split is None:
+            by_category.setdefault(item.category, []).append(item)
+    for group in by_category.values():
+        group.sort(key=lambda i: hashlib.sha256(" ".join(re.findall(r"\w+", i.question.lower())).encode()).hexdigest())
+        cut = round(len(group) * VERIFICATION_SHARE)
+        for position, item in enumerate(group):
+            item.split = VERIFICATION if position < cut else DEVELOPMENT
+
+
 def _benchmark_item(line: str) -> BenchmarkItem | None:
+    item = _parse_benchmark_item(line)
+    if item is not None:
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError:
+            record = {}
+        item.split = _declared_split(record if isinstance(record, dict) else {})
+    return item
+
+
+def _parse_benchmark_item(line: str) -> BenchmarkItem | None:
     try:
         record = json.loads(line)
     except json.JSONDecodeError:

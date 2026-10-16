@@ -37,7 +37,15 @@ from lib.model_catalog import StudentModel
 from lib.models import JobErrorCode
 from lib.runners.answer_scoring import expected_calibration_error, is_correct
 from lib.runners.context import RunContext
-from lib.runners.evaluate import accuracy_by_category, generate, generate_unanswerable, load_benchmark, load_model
+from lib.runners.evaluate import (
+    DEVELOPMENT,
+    accuracy_by_category,
+    generate,
+    generate_unanswerable,
+    load_benchmark,
+    load_model,
+    select_split,
+)
 from lib.runners.hf_download import download_model
 from lib.runners.judge import Judge
 from lib.runners.rag_build import build_index, save_index
@@ -103,6 +111,8 @@ def _run(ctx: RunContext) -> None:
     index_ref = save_index(index, ctx.run_dir / "index", spec.job_id)
 
     items, source = load_benchmark(corpus_files)
+    # La parte di verifica resta per la misura finale (lib.runners.evaluate).
+    items, _ = select_split(items, DEVELOPMENT)
     answerable = [i for i in items if i.expected is not None][: int(config.get("benchmark_size", 150))]
     unanswerable = [i for i in items if i.expected is None]
 

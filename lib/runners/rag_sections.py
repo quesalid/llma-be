@@ -96,8 +96,17 @@ def _heading(line: str) -> tuple[int, str] | None:
     if numbered:
         number, title = numbered.groups()
         # "101" o "3 giorni lavorativi." non sono titoli: un titolo inizia con
-        # una maiuscola e non termina con la punteggiatura di una frase.
-        if title[0].isupper() and not title.rstrip().endswith((".", ":", ";", ",")):
+        # una maiuscola e non termina con la punteggiatura di una frase. Né lo
+        # sono i valori con l'unità di misura delle celle di una tabella
+        # ("16 A", "400 V trifase", "38 dB(A)"): la prima parola di un titolo
+        # è fatta di sole lettere, almeno due.
+        first_word = title.split()[0]
+        if (
+            title[0].isupper()
+            and not title.rstrip().endswith((".", ":", ";", ","))
+            and len(first_word) >= 2
+            and first_word.replace("'", "").isalpha()
+        ):
             return number.count(".") + 1, stripped
     return None
 

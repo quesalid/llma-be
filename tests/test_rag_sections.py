@@ -40,7 +40,9 @@ def test_sections_follow_the_headings_and_drop_page_headers():
     assert sections[2].with_path().startswith("3. Schede dei reparti › 3.7 Reparto IT\n")
 
 
-@pytest.mark.parametrize("line", ["101", "3 giorni lavorativi.", "2. il modulo va firmato.", "12 mesi:"])
+@pytest.mark.parametrize(
+    "line", ["101", "3 giorni lavorativi.", "2. il modulo va firmato.", "12 mesi:", "16 A", "400 V trifase", "38 dB(A)"]
+)
 def test_numbers_and_sentences_are_not_headings(line):
     sections = split_sections(f"1. Titolo\n{line}\nAltro testo.")
 

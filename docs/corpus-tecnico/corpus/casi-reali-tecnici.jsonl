@@ -1,0 +1,32 @@
+{"messages": [{"role": "user", "content": "Che campo ha la temperatura di raffrescamento?"}, {"role": "assistant", "content": "Il parametro P02 va da 7 a 22 °C, con 18 °C di fabbrica."}]}
+{"messages": [{"role": "user", "content": "P15 cosa fa?"}, {"role": "assistant", "content": "P15 attiva (1) o disattiva (0) la modalità silenziosa; di fabbrica è 0."}]}
+{"messages": [{"role": "user", "content": "Posso cambiare i parametri con l'unità accesa?"}, {"role": "assistant", "content": "Sì, da P01 a P22 anche con l'unità in funzione; P30 invece richiede il riavvio."}]}
+{"messages": [{"role": "user", "content": "Cosa vuol dire E01?"}, {"role": "assistant", "content": "E01 è un blocco: la sonda di mandata NTC1 è guasta. Misurarne la resistenza: a 25 °C deve essere 10 kΩ, altrimenti sostituirla (ricambio RC-NTC10)."}]}
+{"messages": [{"role": "user", "content": "Ho un E05, che controllo?"}, {"role": "assistant", "content": "E05 è l'alta pressione del circuito frigorifero: verificare la portata d'acqua e la pulizia dello scambiatore; in raffrescamento controllare che la batteria esterna sia libera."}]}
+{"messages": [{"role": "user", "content": "E21 cos'è?"}, {"role": "assistant", "content": "Un blocco per guasto del ventilatore: verificare il connettore del motore e che la ventola giri libera; se il motore non risponde, sostituire il ventilatore."}]}
+{"messages": [{"role": "user", "content": "Quante volte posso resettare lo stesso errore?"}, {"role": "assistant", "content": "Al massimo 3 volte nelle 24 ore; poi il CR-2 non lo resetta più e serve l'assistenza."}]}
+{"messages": [{"role": "user", "content": "Quanto è la potenza dell'HP-9?"}, {"role": "assistant", "content": "L'HP-9 ha una potenza termica nominale di 9 kW."}]}
+{"messages": [{"role": "user", "content": "Il codice prodotto dell'HP-6?"}, {"role": "assistant", "content": "È TV-HP06."}]}
+{"messages": [{"role": "user", "content": "Che portata minima ha l'HP-12?"}, {"role": "assistant", "content": "Almeno 1300 l/h."}]}
+{"messages": [{"role": "user", "content": "Quanto pesa l'HP-6?"}, {"role": "assistant", "content": "78 kg."}]}
+{"messages": [{"role": "user", "content": "Fino a che temperatura esterna lavora?"}, {"role": "assistant", "content": "Da -25 °C a 43 °C di temperatura esterna, con mandata fino a 70 °C."}]}
+{"messages": [{"role": "user", "content": "Quanto spazio lascio davanti all'unità?"}, {"role": "assistant", "content": "Almeno 1,5 m davanti, 0,5 m per lato e 1 m sopra."}]}
+{"messages": [{"role": "user", "content": "A che altezza da terra va la base?"}, {"role": "assistant", "content": "Sollevata di almeno 10 cm, per lo scarico della condensa."}]}
+{"messages": [{"role": "user", "content": "Che cavo uso per il CR-2?"}, {"role": "assistant", "content": "Un cavo schermato a due conduttori."}]}
+{"messages": [{"role": "user", "content": "Il BL-200 va con l'HP-12?"}, {"role": "assistant", "content": "No, il BL-200 è compatibile con HP-6 e HP-9; con l'HP-12 si usa il BL-300."}]}
+{"messages": [{"role": "user", "content": "Ogni quanto controllo l'anodo del bollitore?"}, {"role": "assistant", "content": "Ogni 2 anni, sia nel BL-200 sia nel BL-300."}]}
+{"messages": [{"role": "user", "content": "In quanto arrivano i ricambi?"}, {"role": "assistant", "content": "In 3 giorni lavorativi, ordinati dal portale dei Centri Assistenza."}]}
+{"messages": [{"role": "user", "content": "Il filtro di ricambio che codice ha?"}, {"role": "assistant", "content": "RC-FLT, filtro defangatore magnetico da 1 pollice."}]}
+{"messages": [{"role": "user", "content": "Che ventilatore serve per l'HP-9?"}, {"role": "assistant", "content": "L'RC-FAN-S, lo stesso dell'HP-6."}]}
+{"messages": [{"role": "user", "content": "Quanto dura la garanzia standard?"}, {"role": "assistant", "content": "2 anni dalla data di installazione."}]}
+{"messages": [{"role": "user", "content": "La garanzia copre il gelo?"}, {"role": "assistant", "content": "Non i danni da gelo in impianti senza acqua glicolata lasciati senza alimentazione."}]}
+{"messages": [{"role": "user", "content": "Che concentrazione di glicole serve?"}, {"role": "assistant", "content": "Tra il 25% e il 30%, da verificare ogni due anni."}]}
+{"messages": [{"role": "user", "content": "A che pressione carico l'impianto?"}, {"role": "assistant", "content": "A 1,5 bar a freddo al primo avvio; in manutenzione deve stare tra 1,2 e 1,5 bar a freddo."}]}
+{"messages": [{"role": "user", "content": "L'R290 è pericoloso?"}, {"role": "assistant", "content": "È infiammabile (classe A3): servono la zona di rispetto attorno all'unità e tecnici certificati per gli idrocarburi per gli interventi sul circuito."}]}
+{"messages": [{"role": "user", "content": "Si può mettere in un garage chiuso?"}, {"role": "assistant", "content": "No, l'unità non si installa in locali chiusi né in nicchie senza ventilazione."}]}
+{"messages": [{"role": "user", "content": "Cosa c'era di nuovo nella 2.3?"}, {"role": "assistant", "content": "Il supporto del modulo WiFi WM-1 e dell'app Termoval Home, l'antilegionella predefinita a 60 °C e il registro degli ultimi 50 errori."}]}
+{"messages": [{"role": "user", "content": "Quanto dura l'aggiornamento del firmware?"}, {"role": "assistant", "content": "Circa 10 minuti, senza togliere l'alimentazione."}]}
+{"messages": [{"role": "user", "content": "Il bollettino BT-07 riguarda l'HP-6?"}, {"role": "assistant", "content": "No, solo alcune HP-9 con matricola da 2509-0001 a 2509-0450."}]}
+{"messages": [{"role": "user", "content": "Il numero verde dell'assistenza?"}, {"role": "assistant", "content": "800 112 233, dal lunedì al venerdì dalle 8 alle 18."}]}
+{"messages": [{"role": "user", "content": "Ho un HP-9 in blocco con E03."}, {"role": "assistant", "content": "E03 è portata d'acqua insufficiente: pulisci il filtro defangatore, verifica che le valvole siano aperte e sfiata l'impianto."}, {"role": "user", "content": "Fatto, ma torna. Che portata deve avere?"}, {"role": "assistant", "content": "Per l'HP-9 almeno 950 l/h: controlla il valore sul CR-2 e, se è più bassa, verifica anche la velocità del circolatore (P22)."}]}
+{"messages": [{"role": "user", "content": "Voglio l'app sul mio impianto."}, {"role": "assistant", "content": "Serve il modulo WiFi WM-1, compatibile con tutti i modelli Idra."}, {"role": "user", "content": "Ho il firmware 2.2."}, {"role": "assistant", "content": "Prima va aggiornato: il WM-1 richiede il firmware 2.3 o successivo, da installare con chiavetta USB."}]}

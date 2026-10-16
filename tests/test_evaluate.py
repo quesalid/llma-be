@@ -158,3 +158,34 @@ def test_adapter_is_kept_only_if_it_beats_the_base_model_with_rag():
     assert not tie["keepAdapter"]
     assert better["keepAdapter"] and better["metric"]["type"] == MetricType.adapter_gain.value
     assert evaluate.adapter_gain([{"correct": True}]) is None
+
+
+def test_benchmark_is_split_into_development_and_verification_per_category(tmp_path):
+    lines = [json.dumps({"messages": [{"role": "user", "content": f"Domanda {c} {i}?"},
+                                      {"role": "assistant", "content": f"Risposta {i}"}], "category": c})
+             for c in ("diretta", "sigla") for i in range(10)]
+    lines.append(json.dumps({"messages": [{"role": "user", "content": "Fissata?"}, {"role": "assistant", "content": "Sì"}],
+                             "category": "sigla", "split": "test"}))
+    (tmp_path / "benchmark.jsonl").write_text("\n".join(lines), encoding="utf-8")
+
+    items, _ = evaluate.load_benchmark([tmp_path / "benchmark.jsonl"])
+    again, _ = evaluate.load_benchmark([tmp_path / "benchmark.jsonl"])
+    development, used = evaluate.select_split(items, "sviluppo")
+    verification, _ = evaluate.select_split(items, "verifica")
+
+    assert used == "sviluppo"
+    assert [i.split for i in items] == [i.split for i in again]  # stabile
+    # 3 su 10 per categoria, più quella dichiarata.
+    assert sum(i.category == "diretta" for i in verification) == 3
+    assert sum(i.category == "sigla" for i in verification) == 4
+    assert any(i.question == "Fissata?" for i in verification)
+    assert len(development) + len(verification) == len(items)
+    assert evaluate.select_split(items, "tutto")[0] == items
+
+
+def test_a_split_without_answerable_questions_falls_back_to_the_whole_benchmark():
+    items = [evaluate.BenchmarkItem([{"role": "user", "content": "q"}], "a", split="sviluppo")]
+
+    assert evaluate.select_split(items, "verifica") == (items, "tutto")
+    with pytest.raises(evaluate.RunRejected):
+        evaluate.select_split(items, "tutto-o-niente")
