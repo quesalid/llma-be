@@ -319,6 +319,11 @@ class CloudBackend(ExecutionBackend):
                 self._put_dir(Path(input_model["path"]), prefix + "inputs/model/")
                 uploaded[f"{MOUNT}/inputs/model"] = input_model["path"]
                 input_model["path"] = f"{MOUNT}/inputs/model"
+            previous = input_model.get("previousAdapter")
+            if previous and previous.get("path") and Path(previous["path"]).is_dir():
+                self._put_dir(Path(previous["path"]), prefix + "inputs/previous/")
+                uploaded[f"{MOUNT}/inputs/previous"] = previous["path"]
+                input_model["previousAdapter"] = {**previous, "path": f"{MOUNT}/inputs/previous"}
             remote_files = []
             for number, path in enumerate(input_model.get("abstentionFiles", [])):
                 if Path(path).exists():

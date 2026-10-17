@@ -405,3 +405,19 @@ def test_inputs_produced_by_a_cloud_job_are_copied_inside_the_bucket(env):
     assert store.objects["runs/J/inputs/model/adapter_config.json"] == b"{}"
     # Fuori dalla cartella dei run (es. file dell'utente): sempre caricato.
     assert store.objects["runs/J/inputs/abstention/0.jsonl"] == b"{}"
+
+
+def test_the_previous_adapter_reaches_the_job_for_the_comparison(env):
+    previous = env / "prev" / "distill-adapter"
+    previous.mkdir(parents=True)
+    (previous / "adapter_model.safetensors").write_bytes(b"pesi della distillazione")
+    store, client = FakeStore(), FakeClient(["RUNNING"])
+    backend = CloudBackend(CONFIG, client, store)
+    run_spec = spec(env)
+    run_spec.input_model = {**run_spec.input_model, "previousAdapter": {"kind": "lora_adapter", "path": str(previous)}}
+
+    backend.submit(Job(id="J", progressPercent=0), run_spec)
+
+    sent = json.loads(store.objects["runs/J/spec.json"])
+    assert sent["input_model"]["previousAdapter"]["path"] == "/workspace/run/inputs/previous"
+    assert store.objects["runs/J/inputs/previous/adapter_model.safetensors"] == b"pesi della distillazione"

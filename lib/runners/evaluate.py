@@ -27,10 +27,12 @@
       rispetto allo stesso adapter senza RAG, fedeltà ai brani recuperati,
       astensione corretta e costo del giudice.
     - Controllo del guadagno (adapter e indice RAG presenti): le stesse
-      domande con il modello base e gli stessi brani. Se l'adapter non batte
-      il modello base con RAG, la fase lo segnala (metrica adapter_gain) e
-      propone il modello base con RAG: l'outputModel "baseOnly" fa partire
-      dal modello base le fasi successive, Deployment compreso.
+      domande con il modello base e gli stessi brani e, se l'adapter viene da
+      un fine-tuning ripartito da un altro adapter (previousAdapter, es. la
+      distillazione), anche con quello. Si tiene il migliore, a pari merito
+      il più semplice (base, poi adapter precedente): metrica adapter_gain e
+      outputModel per le fasi successive, Deployment compreso ("baseOnly" per
+      il modello base, l'adapter precedente se è lui il migliore).
     - Dettaglio domanda per domanda in run_dir/evaluation.jsonl.
 """
 import hashlib
@@ -136,8 +138,14 @@ def _run(ctx: RunContext) -> None:
         tokenizer.pad_token = tokenizer.eos_token
     model = load_model(model_dir, spec.strategy, use_cuda)
     adapter = spec.input_model
+    previous = (adapter or {}).get("previousAdapter")
+    if previous and not Path(previous.get("path", "")).is_dir():
+        print(f"Adapter precedente non trovato ({previous.get('path')}): niente confronto con lui", flush=True)
+        previous = None
     if adapter is not None:
         model = PeftModel.from_pretrained(model, adapter["path"])
+        if previous:
+            model.load_adapter(previous["path"], adapter_name="previous")
     model.eval()
 
     retriever = None
@@ -196,6 +204,15 @@ def _run(ctx: RunContext) -> None:
             if base_rag_correct is None and item.expected is not None:
                 base_rag_correct = is_correct(base_rag_answer, item.expected, item.question)
             result.update({"baseRagAnswer": base_rag_answer, "baseRagCorrect": base_rag_correct})
+            if previous:
+                model.set_adapter("previous")
+                previous_answer, _ = generate(model, tokenizer, with_context(item.messages, passages))
+                model.set_adapter("default")
+                previous_grade = judge.grade(item.question, previous_answer, item.expected, passages) if judge else None
+                previous_correct = previous_grade.correct if previous_grade else None
+                if previous_correct is None and item.expected is not None:
+                    previous_correct = is_correct(previous_answer, item.expected, item.question)
+                result.update({"previousRagAnswer": previous_answer, "previousRagCorrect": previous_correct})
         if item.expected is None:
             result["correct"] = grade.correct if grade else None
             results.append(result)
@@ -253,47 +270,66 @@ def _run(ctx: RunContext) -> None:
     if gain is not None:
         metrics.append(gain["metric"])
         report["adapterGain"] = {k: v for k, v in gain.items() if k != "metric"}
-        print(
-            f"Guadagno dell'adapter: {gain['adapter']:.0%} contro {gain['baseRag']:.0%} del modello base con RAG"
-            + ("" if gain["keepAdapter"] else " -> l'adapter non migliora: proposto il modello base con RAG"),
-            flush=True,
-        )
-        if not gain["keepAdapter"]:
+        print(f"Guadagno dell'adapter: {gain['summary']} -> {CHOICE_TEXT[gain['choice']]}", flush=True)
+        if gain["choice"] == "base":
             output_model = {
                 "baseOnly": True,
                 "baseModel": spec.model.hf_repo,
                 "discardedAdapterJob": adapter.get("jobId"),
-                "reason": f"adapter {gain['adapter']:.0%}, modello base con RAG {gain['baseRag']:.0%}",
+                "reason": gain["summary"],
             }
+        elif gain["choice"] == "previous":
+            # Le fasi successive ripartono dall'adapter precedente; le domande
+            # di astensione viste in addestramento restano quelle di tutta la catena.
+            output_model = {**previous, "abstentionQuestions": adapter.get("abstentionQuestions", []),
+                            "abstentionFiles": adapter.get("abstentionFiles", []),
+                            "discardedAdapterJob": adapter.get("jobId"), "reason": gain["summary"]}
     ctx.set_outputs(metrics=metrics, cost=judge_cost, report=report or None, model=output_model)
 
 
+CHOICE_TEXT = {
+    "adapter": "si tiene l'adapter",
+    "previous": "proposto l'adapter precedente (senza l'ultimo addestramento) con RAG",
+    "base": "proposto il modello base con RAG",
+}
+
+
 def adapter_gain(results: list[dict]) -> dict | None:
-    """Accuratezza (domande con e senza risposta) dell'adapter con RAG e del
-    modello base con gli stessi brani, sulle domande giudicate per entrambi.
-    L'adapter si tiene solo se fa strettamente meglio."""
+    """Accuratezza (domande con e senza risposta) dell'adapter con RAG, del
+    modello base con gli stessi brani e, se c'è, dell'adapter precedente,
+    sulle domande giudicate per tutti. Si sceglie il migliore; a pari merito
+    il più semplice: base, poi adapter precedente, poi adapter."""
     paired = [r for r in results if r.get("baseRagCorrect") is not None and r.get("correct") is not None]
+    with_previous = bool(paired) and all(r.get("previousRagCorrect") is not None for r in paired)
     if not paired:
         return None
     adapter = sum(bool(r["correct"]) for r in paired) / len(paired)
     base_rag = sum(bool(r["baseRagCorrect"]) for r in paired) / len(paired)
-    keep = adapter > base_rag
+    previous = sum(bool(r["previousRagCorrect"]) for r in paired) / len(paired) if with_previous else None
+    candidates = [("base", base_rag), *([("previous", previous)] if with_previous else []), ("adapter", adapter)]
+    choice = max(candidates, key=lambda c: c[1])[0]  # max tiene il primo a pari merito
+    keep = choice == "adapter"
+    summary = f"adapter {adapter:.0%}" + (f", adapter precedente {previous:.0%}" if with_previous else "") \
+        + f", modello base con RAG {base_rag:.0%}"
     by_category: dict[str, dict] = {}
     for r in paired:
         if r.get("category"):
             entry = by_category.setdefault(r["category"], {"correct": 0, "total": 0})
             entry["total"] += 1
             entry["correct"] += bool(r["baseRagCorrect"])
+    best_other = max(base_rag, previous or 0.0)
     return {
         "adapter": round(adapter, 3),
         "baseRag": round(base_rag, 3),
+        "previousRag": round(previous, 3) if with_previous else None,
         "questions": len(paired),
+        "choice": choice,
         "keepAdapter": keep,
+        "summary": summary,
         "byCategoryBaseRag": by_category,
         "metric": {
             "type": MetricType.adapter_gain.value,
-            "value": f"{(adapter - base_rag) * 100:+.0f} punti ({adapter:.0%} contro {base_rag:.0%} del modello base con RAG)"
-            + ("" if keep else ": proposto il modello base con RAG"),
+            "value": f"{(adapter - best_other) * 100:+.0f} punti ({summary})" + ("" if keep else f": {CHOICE_TEXT[choice]}"),
             "thresholdStatus": (ThresholdStatus.above if keep else ThresholdStatus.below).value,
         },
     }

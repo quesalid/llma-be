@@ -189,3 +189,17 @@ def test_a_split_without_answerable_questions_falls_back_to_the_whole_benchmark(
     assert evaluate.select_split(items, "verifica") == (items, "tutto")
     with pytest.raises(evaluate.RunRejected):
         evaluate.select_split(items, "tutto-o-niente")
+
+
+def test_the_best_of_base_previous_adapter_and_adapter_is_chosen():
+    def rows(adapter_ok, previous_ok, base_ok):
+        return [{"correct": a, "previousRagCorrect": p, "baseRagCorrect": b} for a, p, b in zip(adapter_ok, previous_ok, base_ok)]
+
+    previous_best = evaluate.adapter_gain(rows([0, 0, 1, 0], [1, 1, 1, 0], [1, 0, 1, 0]))
+    tie = evaluate.adapter_gain(rows([1, 1, 0], [1, 1, 0], [1, 0, 0]))
+    adapter_best = evaluate.adapter_gain(rows([1, 1, 1], [1, 1, 0], [1, 0, 0]))
+
+    assert previous_best["choice"] == "previous" and previous_best["previousRag"] == 0.75
+    assert "adapter precedente" in previous_best["metric"]["value"]
+    assert tie["choice"] == "previous"  # a pari merito vince il più semplice
+    assert adapter_best["choice"] == "adapter" and adapter_best["metric"]["thresholdStatus"] == "above"

@@ -362,8 +362,18 @@ def train_sft(
             # catena: la valutazione non deve misurare l'astensione su quelle.
             "abstentionQuestions": list((spec.input_model or {}).get("abstentionQuestions", [])),
             "abstentionFiles": list((spec.input_model or {}).get("abstentionFiles", [])),
+            # L'adapter da cui questa fase è ripartita (es. quello della
+            # distillazione): la valutazione lo confronta con questo e tiene
+            # il migliore (lib.runners.evaluate.adapter_choice).
+            "previousAdapter": _adapter_reference(spec.input_model),
         },
     )
+
+
+def _adapter_reference(input_model: dict | None) -> dict | None:
+    if not input_model or not input_model.get("path"):
+        return None
+    return {key: input_model[key] for key in ("kind", "path", "baseModel", "jobId") if key in input_model}
 
 
 def attach_adapter(model, input_model: dict | None, base_repo: str, config: dict):
