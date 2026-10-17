@@ -15,7 +15,13 @@
       configurazione di questa fase per quei parametri vengono ignorati.
     - Astensione: gli esempi di domande senza risposta delle fasi precedenti
       (input_model["abstentionQuestions"], lib.runners.abstention) si
-      aggiungono agli esempi del corpus.
+      aggiungono agli esempi del corpus, al massimo ABSTENTION_SHARE_MAX.
+    - Contesto: ogni caso del corpus si addestra anche nel formato del RAG,
+      con i brani dei documenti più simili a domanda e risposta, se tra
+      questi c'è quello con i dati della risposta (add_case_context). Senza,
+      gli unici esempi con brani sarebbero le astensioni e il modello
+      imparerebbe "brani presenti, quindi non lo so" (accuratezza dall'88%
+      al 35% sul corpus esteso).
     - Pausa/ripresa: il Trainer salva checkpoint periodici in
       checkpoint_dir/trainer e alla ripresa riparte dall'ultimo.
     - Risultato: l'adapter in run_dir/adapter (PipelinePhase.outputModel, da
@@ -53,7 +59,9 @@ from lib.corpus_storage import get_corpus_storage
 from lib.models import JobErrorCode, MetricType, ThresholdStatus
 from lib.runners.context import RunContext
 from lib.runners.hf_download import download_model
-from lib.runners.abstention import write_abstention_examples
+from lib.runners.abstention import CONTEXT_PASSAGES, similar_passages, write_abstention_examples
+from lib.runners.answer_scoring import critical_tokens, normalize_tokens
+from lib.runners.rag_prompt import with_context
 from lib.runners.sft_data import SftDataset, load_conversations, load_sft_dataset, training_files
 
 SEED = 42
@@ -63,6 +71,9 @@ MAX_LENGTH = int(os.environ.get("LLMA_SFT_MAX_LENGTH", "2048"))
 # di avere batch ragionevoli senza moltiplicare la memoria.
 # Quota massima di esempi di astensione nel fine-tuning (vedi _capped_abstention).
 ABSTENTION_SHARE_MAX = 0.2
+CASE_CONTEXT_FILE = "casi-con-contesto.jsonl"
+# Sezioni dei documenti per i brani dei casi, come nella distillazione.
+CASE_SECTION_TOKENS = 600
 GRADIENT_ACCUMULATION_STEPS = int(os.environ.get("LLMA_SFT_GRADIENT_ACCUMULATION", "8"))
 # Miglioramento della perplexity oltre il quale la metrica è "sopra soglia".
 PERPLEXITY_IMPROVEMENT_TARGET_PCT = 10.0
@@ -109,11 +120,61 @@ def _run(ctx: RunContext) -> None:
     if not inherited and input_model.get("abstentionQuestions"):
         questions = [(q, None) for q in input_model["abstentionQuestions"]]
         inherited = [write_abstention_examples(questions, ctx.run_dir / "abstention.jsonl")]
+    contextual = add_case_context(ctx, corpus_files, ctx.run_dir / CASE_CONTEXT_FILE)
+    if contextual is not None:
+        corpus_files.append(contextual)
     if inherited:
         corpus_files.append(_capped_abstention(inherited, corpus_files, ctx.run_dir / "abstention-ripasso.jsonl"))
     dataset = load_sft_dataset(corpus_files, seed=SEED)
     result = train_sft(ctx, dataset, ctx.spec.config, progress_start=2, progress_end=99)
     ctx.set_outputs(metrics=sft_metrics(result.start_loss, result.final_loss), model=result.model)
+
+
+def add_case_context(ctx: RunContext, corpus_files: list[Path], output: Path) -> Path | None:
+    """I casi del corpus nel formato del RAG, in output: per ogni
+    conversazione, all'ultima domanda si danno i CONTEXT_PASSAGES brani dei
+    documenti (sezioni) più simili a domanda e risposta. Si tengono solo i
+    casi in cui i brani contengono i dati della risposta: insegnare a
+    rispondere senza prove nei brani insegnerebbe a inventare. None se il
+    corpus non ha documenti o nessun caso ha brani adatti."""
+    from transformers import AutoTokenizer
+
+    from lib.runners.rag_build import build_chunks
+    from lib.runners.rag_documents import TEXT_SUFFIXES, extract_documents
+
+    sources = [p for p in get_corpus_storage().local_files(ctx.spec.pipeline_id)
+               if p.suffix.lower() in (".pdf", *TEXT_SUFFIXES)]
+    documents, _ = extract_documents(sources)
+    if not documents:
+        return None
+    tokenizer = AutoTokenizer.from_pretrained(download_model(ctx.spec.model.hf_repo))
+    chunks = build_chunks(tokenizer, documents, CASE_SECTION_TOKENS, 0, mode="sezioni")
+    conversations, _ = load_conversations(corpus_files)
+    rows = context_cases(conversations, chunks)
+    print(f"Casi con i brani del RAG: {len(rows)} su {len(conversations)}", flush=True)
+    if not rows:
+        return None
+    with open(output, "w", encoding="utf-8") as file:
+        for messages in rows:
+            file.write(json.dumps({"messages": messages, "withContext": True}, ensure_ascii=False) + "\n")
+    return output
+
+
+def context_cases(conversations: list[list[dict]], chunks) -> list[list[dict]]:
+    """Le conversazioni con i brani più simili come contesto dell'ultima
+    domanda, solo se i brani contengono i dati della risposta."""
+    out = []
+    for messages in conversations:
+        last = max((i for i, m in enumerate(messages) if m["role"] == "assistant"), default=None)
+        if last is None or last == 0:
+            continue
+        question, answer = messages[last - 1]["content"], messages[last]["content"]
+        passages = similar_passages(f"{question} {answer}", chunks, CONTEXT_PASSAGES)
+        needed = critical_tokens(answer) - set(normalize_tokens(question))
+        if not needed or not needed <= set(normalize_tokens(" ".join(passages))):
+            continue
+        out.append([*with_context(messages[:last], passages), messages[last], *messages[last + 1:]])
+    return out
 
 
 def _capped_abstention(files: list[Path], corpus_files: list[Path], output: Path) -> Path:

@@ -82,3 +82,27 @@ def test_inherited_abstention_examples_are_capped(tmp_path):
     kept = out.read_text(encoding="utf-8").splitlines()
     # 20% del totale: 10 astensioni su 40 casi.
     assert len(kept) == 10
+
+
+def test_cases_get_rag_context_only_when_the_passages_hold_the_answer():
+    sft_finetune = pytest.importorskip("lib.runners.sft_finetune")
+    from lib.runners.rag_documents import Chunk
+    from lib.runners.rag_prompt import CONTEXT_INSTRUCTION
+
+    chunks = [
+        Chunk(0, "org.pdf", "Reparto IT. Il reparto IT è diretto da Elena Ricci, interno 107.", "Reparto IT"),
+        Chunk(1, "ferie.md", "Le ferie si chiedono con 10 giorni di preavviso.", "Ferie"),
+        Chunk(2, "acquisti.pdf", "Le richieste di acquisto passano dal gestionale.", "Acquisti"),
+        Chunk(3, "sicurezza.pdf", "Il punto di raccolta è il parcheggio nord.", "Emergenze"),
+    ]
+    found = [{"role": "user", "content": "Chi dirige l'IT?"}, {"role": "assistant", "content": "Elena Ricci, interno 107."}]
+    missing = [{"role": "user", "content": "Chi dirige il marketing?"}, {"role": "assistant", "content": "Paolo Verdi, interno 109."}]
+    turns = [{"role": "user", "content": "Ciao"}, {"role": "assistant", "content": "Ciao, dimmi."}, *found]
+
+    rows = sft_finetune.context_cases([found, missing, turns], chunks)
+
+    assert len(rows) == 2  # il marketing non è nei brani: niente contesto inventato
+    assert rows[0][0]["role"] == "system" and CONTEXT_INSTRUCTION in rows[0][0]["content"]
+    assert "Elena Ricci, interno 107." in rows[0][0]["content"] and rows[0][-1] == found[-1]
+    # Più turni: il contesto accompagna l'ultima domanda, i turni precedenti restano.
+    assert [m["content"] for m in rows[1][1:]] == ["Ciao", "Ciao, dimmi.", "Chi dirige l'IT?", "Elena Ricci, interno 107."]

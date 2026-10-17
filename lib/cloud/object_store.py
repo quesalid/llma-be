@@ -3,12 +3,24 @@
     cartella (prefisso) per run. Il backend vi carica spec, codice e dati in
     ingresso; il job, che monta il prefisso come cartella, vi scrive stato,
     risultati e checkpoint.
+
+    Le interruzioni di rete si riprovano: ogni richiesta fino a
+    REQUEST_ATTEMPTS volte (botocore), e i trasferimenti di file, che
+    l'adapter rende lunghi e multipart, si ripetono interi fino a
+    TRANSFER_ATTEMPTS volte (una connessione chiusa durante una parte ha
+    già fatto fallire l'invio di un run).
 """
 import json
+import time
 from pathlib import Path
 
 import boto3
+from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
+
+REQUEST_ATTEMPTS = 10
+TRANSFER_ATTEMPTS = 4
+TRANSFER_RETRY_SECONDS = 5
 
 from lib.backends.errors import RunRejected
 from lib.models import JobErrorCode
@@ -23,13 +35,14 @@ class ObjectStore:
             region_name=region,
             aws_access_key_id=access_key,
             aws_secret_access_key=secret_key,
+            config=Config(retries={"max_attempts": REQUEST_ATTEMPTS, "mode": "standard"}),
         )
 
     def upload_bytes(self, key: str, data: bytes) -> None:
         self._call(self._s3.put_object, Bucket=self.bucket, Key=key, Body=data)
 
     def upload_file(self, path: Path, key: str) -> None:
-        self._call(self._s3.upload_file, str(path), self.bucket, key)
+        self._transfer(self._s3.upload_file, str(path), self.bucket, key)
 
     def upload_dir(self, directory: Path, prefix: str) -> None:
         for path in sorted(directory.rglob("*")):
@@ -77,7 +90,7 @@ class ObjectStore:
                 continue
             target = directory / relative
             target.parent.mkdir(parents=True, exist_ok=True)
-            self._call(self._s3.download_file, self.bucket, key, str(target))
+            self._transfer(self._s3.download_file, self.bucket, key, str(target))
 
     def delete(self, key: str) -> None:
         self._call(self._s3.delete_object, Bucket=self.bucket, Key=key)
@@ -87,6 +100,19 @@ class ObjectStore:
         for start in range(0, len(keys), 1000):
             batch = [{"Key": key} for key in keys[start : start + 1000]]
             self._call(self._s3.delete_objects, Bucket=self.bucket, Delete={"Objects": batch})
+
+    def _transfer(self, method, *args):
+        """Un trasferimento di file, ripetuto se la rete lo interrompe (non se
+        il servizio lo rifiuta: ClientError)."""
+        for attempt in range(1, TRANSFER_ATTEMPTS + 1):
+            try:
+                return method(*args)
+            except BotoCoreError as exc:
+                if attempt == TRANSFER_ATTEMPTS:
+                    raise _unavailable(exc) from exc
+                time.sleep(TRANSFER_RETRY_SECONDS * attempt)
+            except ClientError as exc:
+                raise _unavailable(exc) from exc
 
     def _call(self, method, *args, **kwargs):
         try:
