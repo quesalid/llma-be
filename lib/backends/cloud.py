@@ -9,7 +9,10 @@
     - submit carica spec.json (con i percorsi in ingresso riscritti verso
       MOUNT), il codice di lib/ (code.zip), i file del corpus, l'adapter e
       l'indice delle fasi precedenti; poi crea il job, che installa le
-      dipendenze (lib/cloud/requirements-runner.txt) e lancia il runner;
+      dipendenze (lib/cloud/requirements-runner.txt) e lancia il runner.
+      Adapter, indice e file di astensione prodotti da un job cloud sono già
+      nel bucket (runs/<job>/...): si copiano lì dentro invece di ricaricarli
+      dalla macchina locale, che può avere poca banda in uscita;
     - poll chiede ogni SYNC_SECONDS una sincronizzazione del volume verso il
       bucket (altrimenti avverrebbe solo a fine job) e legge status.json. Una
       nuova sincronizzazione si chiede solo quando la precedente è finita:
@@ -135,6 +138,8 @@ class CloudBackend(ExecutionBackend):
             config.s3_endpoint, config.s3_region, config.s3_access_key, config.s3_secret_key, config.bucket
         )
         self._datastore_ready = False
+        # File in ingresso copiati dentro il bucket all'ultimo submit (non ricaricati).
+        self.copied_from_bucket = 0
 
     # --- ExecutionBackend ---------------------------------------------------
 
@@ -305,28 +310,51 @@ class CloudBackend(ExecutionBackend):
         uploaded: dict[str, str] = {}
         for path in get_corpus_storage().local_files(spec.pipeline_id):
             self._store.upload_file(path, f"{prefix}corpus/{spec.pipeline_id}/{path.name}")
+        self.copied_from_bucket = 0
         input_model = spec.input_model
         if input_model is not None:
             input_model = dict(input_model)
             if input_model.get("path"):
                 _require_dir(input_model["path"], "l'adapter della fase precedente")
-                self._store.upload_dir(Path(input_model["path"]), prefix + "inputs/model/")
+                self._put_dir(Path(input_model["path"]), prefix + "inputs/model/")
                 uploaded[f"{MOUNT}/inputs/model"] = input_model["path"]
                 input_model["path"] = f"{MOUNT}/inputs/model"
             remote_files = []
             for number, path in enumerate(input_model.get("abstentionFiles", [])):
                 if Path(path).exists():
-                    self._store.upload_file(Path(path), f"{prefix}inputs/abstention/{number}.jsonl")
+                    self._put_file(Path(path), f"{prefix}inputs/abstention/{number}.jsonl")
                     remote_files.append(f"{MOUNT}/inputs/abstention/{number}.jsonl")
                     uploaded[remote_files[-1]] = str(path)
             input_model["abstentionFiles"] = remote_files
         input_index = spec.input_index
         if input_index is not None and input_index.get("path"):
             _require_dir(input_index["path"], "l'indice RAG")
-            self._store.upload_dir(Path(input_index["path"]), prefix + "inputs/index/")
+            self._put_dir(Path(input_index["path"]), prefix + "inputs/index/")
             uploaded[f"{MOUNT}/inputs/index"] = input_index["path"]
             input_index = {**input_index, "path": f"{MOUNT}/inputs/index"}
+        if self.copied_from_bucket:
+            print(f"{self.copied_from_bucket} file in ingresso copiati dentro il bucket invece di ricaricarli", flush=True)
         return replace(spec, input_model=input_model, input_index=input_index), uploaded
+
+    def _put_dir(self, directory: Path, prefix: str) -> None:
+        source = _bucket_key(directory)
+        sizes = self._store.sizes(source + "/") if source else {}
+        for path in sorted(directory.rglob("*")):
+            if path.is_file():
+                relative = path.relative_to(directory).as_posix()
+                self._put_file(path, prefix + relative, sizes, f"{source}/{relative}" if source else None)
+
+    def _put_file(self, path: Path, key: str, sizes: dict[str, int] | None = None, source: str | None = None) -> None:
+        """Il file nel bucket: copiato dalla sua copia nel bucket se c'è, uguale
+        per dimensione, altrimenti caricato dalla macchina locale."""
+        if source is None:
+            source = _bucket_key(path)
+            sizes = self._store.sizes(source) if source else {}
+        if source and (sizes or {}).get(source) == path.stat().st_size:
+            self._store.copy(source, key)
+            self.copied_from_bucket += 1
+        else:
+            self._store.upload_file(path, key)
 
     def _job_spec(self, job: Job, placement: CloudPlacement, timeout_seconds: int) -> dict:
         env = {name: os.environ[name] for name in FORWARDED_ENV if os.environ.get(name)}
@@ -454,6 +482,18 @@ def purge_cloud_run(job_id: str, external_run_id: str | None) -> None:
     except RunRejected:
         pass  # handle di un altro backend (es. pid locale) o job già sparito
     backend._store.delete_prefix(remote_prefix(job_id))
+
+
+def _bucket_key(path: Path) -> str | None:
+    """La chiave nel bucket della copia di un file o cartella della cartella
+    locale dei run (runs/<job>/...: un run cloud vi ha scaricato i suoi
+    risultati), None se il percorso è altrove."""
+    root = run_dir_for("_").parent.resolve()
+    try:
+        relative = path.resolve().relative_to(root)
+    except ValueError:
+        return None
+    return remote_prefix(relative.parts[0]) + "/".join(relative.parts[1:]) if len(relative.parts) > 1 else None
 
 
 def _localize(value, local_dir: Path, uploaded: dict[str, str]):

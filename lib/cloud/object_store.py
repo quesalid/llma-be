@@ -49,6 +49,24 @@ class ObjectStore:
             if path.is_file():
                 self.upload_file(path, prefix + path.relative_to(directory).as_posix())
 
+    def copy(self, source_key: str, key: str) -> None:
+        """Copia dentro il bucket, senza passare dalla macchina locale."""
+        self._transfer(self._s3.copy, {"Bucket": self.bucket, "Key": source_key}, self.bucket, key)
+
+    def sizes(self, prefix: str) -> dict[str, int]:
+        """{chiave: dimensione in byte} degli oggetti sotto prefix."""
+        sizes: dict[str, int] = {}
+        token = None
+        while True:
+            kwargs = {"Bucket": self.bucket, "Prefix": prefix}
+            if token:
+                kwargs["ContinuationToken"] = token
+            page = self._call(self._s3.list_objects_v2, **kwargs)
+            sizes.update({item["Key"]: item["Size"] for item in page.get("Contents", [])})
+            token = page.get("NextContinuationToken")
+            if not token:
+                return sizes
+
     def read_bytes(self, key: str) -> bytes | None:
         try:
             return self._s3.get_object(Bucket=self.bucket, Key=key)["Body"].read()

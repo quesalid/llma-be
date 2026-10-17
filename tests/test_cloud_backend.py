@@ -19,6 +19,7 @@ CONFIG = CloudConfig("token", "gra", "https://s3.gra.io.cloud.ovh.net", "gra", "
 class FakeStore:
     def __init__(self):
         self.objects: dict[str, bytes] = {}
+        self.copies: list[tuple[str, str]] = []
 
     def upload_bytes(self, key, data):
         self.objects[key] = data
@@ -56,6 +57,13 @@ class FakeStore:
     def delete_prefix(self, prefix):
         for key in self.keys(prefix):
             del self.objects[key]
+
+    def sizes(self, prefix):
+        return {k: len(v) for k, v in self.objects.items() if k.startswith(prefix)}
+
+    def copy(self, source_key, key):
+        self.copies.append((source_key, key))
+        self.objects[key] = self.objects[source_key]
 
 
 class FakeClient:
@@ -375,3 +383,25 @@ def test_cancel_of_a_job_that_cannot_be_stopped_does_not_fail(env):
 
     client.kill_job = refuse
     backend.cancel(job)
+
+
+def test_inputs_produced_by_a_cloud_job_are_copied_inside_the_bucket(env):
+    # L'adapter di un job cloud precedente, scaricato nella sua cartella locale del run.
+    adapter = env / "runs" / "prev-job" / "adapter"
+    adapter.mkdir(parents=True)
+    (adapter / "adapter_model.safetensors").write_bytes(b"pesi addestrati")
+    (adapter / "adapter_config.json").write_bytes(b"{}")
+    store, client = FakeStore(), FakeClient(["RUNNING"])
+    store.objects["runs/prev-job/adapter/adapter_model.safetensors"] = b"pesi addestrati"
+    store.objects["runs/prev-job/adapter/adapter_config.json"] = b"{ diverso }"
+    backend = CloudBackend(CONFIG, client, store)
+    run_spec = spec(env)
+    run_spec.input_model = {**run_spec.input_model, "path": str(adapter)}
+
+    backend.submit(Job(id="J", progressPercent=0), run_spec)
+
+    assert store.copies == [("runs/prev-job/adapter/adapter_model.safetensors", "runs/J/inputs/model/adapter_model.safetensors")]
+    # Dimensione diversa nel bucket: si carica la versione locale.
+    assert store.objects["runs/J/inputs/model/adapter_config.json"] == b"{}"
+    # Fuori dalla cartella dei run (es. file dell'utente): sempre caricato.
+    assert store.objects["runs/J/inputs/abstention/0.jsonl"] == b"{}"
