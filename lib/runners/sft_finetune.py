@@ -22,6 +22,13 @@
       gli unici esempi con brani sarebbero le astensioni e il modello
       imparerebbe "brani presenti, quindi non lo so" (accuratezza dall'88%
       al 35% sul corpus esteso).
+    - Risposte dei casi con i brani (case_answers, predefinito "complete"):
+      il teacher le riscrive concise ma complete a partire da quella del caso
+      e dai brani, perché i casi reali hanno spesso risposte brevi e il
+      modello ne copiava lo stile, perdendo dati (risposte dimezzate sul
+      corpus tecnico). Una riscrittura che perde un dato della risposta
+      originale si scarta. "originali": le risposte dei casi così come sono.
+      La versione senza brani resta sempre quella originale.
     - Pausa/ripresa: il Trainer salva checkpoint periodici in
       checkpoint_dir/trainer e alla ripresa riparte dall'ultimo.
     - Risultato: l'adapter in run_dir/adapter (PipelinePhase.outputModel, da
@@ -62,6 +69,7 @@ from lib.runners.hf_download import download_model
 from lib.runners.abstention import CONTEXT_PASSAGES, similar_passages, write_abstention_examples
 from lib.runners.answer_scoring import critical_tokens, normalize_tokens
 from lib.runners.rag_prompt import with_context
+from lib.teacher import teacher_budget_eur, teacher_client_from_spec
 from lib.runners.sft_data import SftDataset, load_conversations, load_sft_dataset, training_files
 
 SEED = 42
@@ -72,6 +80,11 @@ MAX_LENGTH = int(os.environ.get("LLMA_SFT_MAX_LENGTH", "2048"))
 # Quota massima di esempi di astensione nel fine-tuning (vedi _capped_abstention).
 ABSTENTION_SHARE_MAX = 0.2
 CASE_CONTEXT_FILE = "casi-con-contesto.jsonl"
+COMPLETED_ANSWERS_FILE = "risposte-complete.jsonl"
+COMPLETION_SYSTEM = (
+    "Prepari dati di addestramento per un assistente AI che risponde usando una documentazione. "
+    "Rispondi solo con un oggetto JSON, senza testo prima o dopo."
+)
 # Sezioni dei documenti per i brani dei casi, come nella distillazione.
 CASE_SECTION_TOKENS = 600
 GRADIENT_ACCUMULATION_STEPS = int(os.environ.get("LLMA_SFT_GRADIENT_ACCUMULATION", "8"))
@@ -120,17 +133,21 @@ def _run(ctx: RunContext) -> None:
     if not inherited and input_model.get("abstentionQuestions"):
         questions = [(q, None) for q in input_model["abstentionQuestions"]]
         inherited = [write_abstention_examples(questions, ctx.run_dir / "abstention.jsonl")]
-    contextual = add_case_context(ctx, corpus_files, ctx.run_dir / CASE_CONTEXT_FILE)
+    teacher = None
+    if ctx.spec.teacher is not None and str(ctx.spec.config.get("case_answers", "complete")) == "complete":
+        teacher = teacher_client_from_spec(ctx.spec.teacher)
+    contextual = add_case_context(ctx, corpus_files, ctx.run_dir / CASE_CONTEXT_FILE, teacher)
     if contextual is not None:
         corpus_files.append(contextual)
     if inherited:
         corpus_files.append(_capped_abstention(inherited, corpus_files, ctx.run_dir / "abstention-ripasso.jsonl"))
     dataset = load_sft_dataset(corpus_files, seed=SEED)
     result = train_sft(ctx, dataset, ctx.spec.config, progress_start=2, progress_end=99)
-    ctx.set_outputs(metrics=sft_metrics(result.start_loss, result.final_loss), model=result.model)
+    cost = teacher.usage.cost_eur(teacher.option) if teacher is not None else None
+    ctx.set_outputs(metrics=sft_metrics(result.start_loss, result.final_loss), model=result.model, cost=cost)
 
 
-def add_case_context(ctx: RunContext, corpus_files: list[Path], output: Path) -> Path | None:
+def add_case_context(ctx: RunContext, corpus_files: list[Path], output: Path, teacher=None) -> Path | None:
     """I casi del corpus nel formato del RAG, in output: per ogni
     conversazione, all'ultima domanda si danno i CONTEXT_PASSAGES brani dei
     documenti (sezioni) più simili a domanda e risposta. Si tengono solo i
@@ -154,10 +171,66 @@ def add_case_context(ctx: RunContext, corpus_files: list[Path], output: Path) ->
     print(f"Casi con i brani del RAG: {len(rows)} su {len(conversations)}", flush=True)
     if not rows:
         return None
+    if teacher is not None:
+        ctx.report_progress(2, "risposte complete dei casi")
+        rows, rewritten = complete_answers(teacher, rows, ctx.run_dir / COMPLETED_ANSWERS_FILE,
+                                           teacher_budget_eur(ctx.spec.teacher))
+        print(f"Risposte dei casi riscritte complete dal teacher: {rewritten} su {len(rows)} "
+              f"(circa {teacher.usage.cost_eur(teacher.option):.2f} €)", flush=True)
     with open(output, "w", encoding="utf-8") as file:
         for messages in rows:
             file.write(json.dumps({"messages": messages, "withContext": True}, ensure_ascii=False) + "\n")
     return output
+
+
+def complete_answers(teacher, rows: list[list[dict]], cache: Path, budget_eur: float | None) -> tuple[list[list[dict]], int]:
+    """Le conversazioni con l'ultima risposta riscritta dal teacher, concisa
+    ma completa, dai brani del messaggio di sistema. Si tiene la riscrittura
+    solo se conserva i dati della risposta originale. Le riscritture si
+    salvano in cache (per domanda) per la ripresa del run."""
+    from lib.runners.judge import parse_verdict
+
+    saved: dict[str, str] = {}
+    if cache.exists():
+        for line in cache.read_text(encoding="utf-8").splitlines():
+            if line.strip():
+                row = json.loads(line)
+                saved[row["question"]] = row["answer"]
+    out, rewritten = [], 0
+    with open(cache, "a", encoding="utf-8") as file:
+        for messages in rows:
+            question, original = messages[-2]["content"], messages[-1]["content"]
+            if question not in saved:
+                if budget_eur is not None and teacher.usage.cost_eur(teacher.option) >= budget_eur:
+                    out.append(messages)
+                    continue
+                reply = teacher.chat(
+                    [{"role": "user", "content": _completion_prompt(messages[0]["content"], question, original)}],
+                    system=COMPLETION_SYSTEM, max_tokens=800, json_mode=True,
+                )
+                saved[question] = str((parse_verdict(reply) or {}).get("risposta") or "").strip()
+                file.write(json.dumps({"question": question, "answer": saved[question]}, ensure_ascii=False) + "\n")
+                file.flush()
+            answer = saved[question]
+            needed = critical_tokens(original) - set(normalize_tokens(question))
+            if answer and needed <= set(normalize_tokens(answer)):
+                out.append([*messages[:-1], {"role": "assistant", "content": answer}])
+                rewritten += 1
+            else:
+                out.append(messages)
+    return out, rewritten
+
+
+def _completion_prompt(context: str, question: str, original: str) -> str:
+    return (
+        f"Informazioni date all'assistente:\n\"\"\"\n{context}\n\"\"\"\n\nDomanda dell'utente: {question}\n"
+        f"Risposta scritta da una persona: {original}\n\n"
+        "Riscrivi la risposta come dovrebbe darla l'assistente: concisa ma completa, con tutti i dati che la domanda "
+        "chiede e, per una procedura, tutti i passaggi e le condizioni presenti nelle informazioni. Tieni tutti i "
+        "dati della risposta della persona; aggiungi solo ciò che le informazioni dicono e la domanda chiede, senza "
+        "inventare. Nella stessa lingua della domanda, senza ripeterla e senza citare \"le informazioni\". "
+        'Rispondi con un JSON: {"risposta": "..."}'
+    )
 
 
 def context_cases(conversations: list[list[dict]], chunks) -> list[list[dict]]:

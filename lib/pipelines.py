@@ -100,6 +100,7 @@ DEFAULT_PHASE_CONFIG: dict[PipelinePhaseType, dict[str, str | int | float]] = {
         "learning_rate": 0.0001,
         "epochs": 3,
         "target_layers": "attention_only",
+        "case_answers": "complete",
     },
     PipelinePhaseType.rlhf_dpo: {
         "beta": 0.1,

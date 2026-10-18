@@ -106,3 +106,36 @@ def test_cases_get_rag_context_only_when_the_passages_hold_the_answer():
     assert "Elena Ricci, interno 107." in rows[0][0]["content"] and rows[0][-1] == found[-1]
     # Più turni: il contesto accompagna l'ultima domanda, i turni precedenti restano.
     assert [m["content"] for m in rows[1][1:]] == ["Ciao", "Ciao, dimmi.", "Chi dirige l'IT?", "Elena Ricci, interno 107."]
+
+
+def test_case_answers_are_rewritten_complete_but_never_lose_data(tmp_path):
+    sft_finetune = pytest.importorskip("lib.runners.sft_finetune")
+    from lib.teacher import TeacherClient, TeacherModelOption
+
+    class Teacher(TeacherClient):
+        def __init__(self):
+            super().__init__(TeacherModelOption.mistral_large, "k")
+            self.calls = 0
+
+        def chat(self, messages, system=None, max_tokens=4096, temperature=None, json_mode=False):
+            self.calls += 1
+            prompt = messages[-1]["content"]
+            if "Chi dirige l'IT?" in prompt:
+                return json.dumps({"risposta": "Il reparto IT è diretto da Elena Ricci, interno 107, al secondo piano."})
+            return json.dumps({"risposta": "Va chiesta al responsabile."})  # perde il dato "10 giorni"
+
+    def row(question, answer):
+        return [{"role": "system", "content": "contesto"}, {"role": "user", "content": question},
+                {"role": "assistant", "content": answer}]
+
+    rows = [row("Chi dirige l'IT?", "Elena Ricci, interno 107."), row("Quanto preavviso per le ferie?", "10 giorni.")]
+    teacher = Teacher()
+
+    out, rewritten = sft_finetune.complete_answers(teacher, rows, tmp_path / "cache.jsonl", None)
+    again = Teacher()
+    resumed, _ = sft_finetune.complete_answers(again, rows, tmp_path / "cache.jsonl", None)
+
+    assert rewritten == 1
+    assert out[0][-1]["content"].endswith("al secondo piano.")
+    assert out[1][-1]["content"] == "10 giorni."  # riscrittura scartata: mancava il dato
+    assert resumed == out and again.calls == 0  # ripresa senza pagare di nuovo il teacher
