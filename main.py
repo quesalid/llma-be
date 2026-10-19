@@ -76,6 +76,7 @@ from lib.tools import agents as tool_agents
 from lib.tools import registry as tool_registry
 from lib.tools.catalog import CatalogError, catalog_entries
 from lib.tools.mcp import McpError, tools_from_mcp
+from lib.tools.samples import SampleError
 from lib.tools.openapi import OpenApiError, tools_from_openapi
 from lib.tools.spec import ENV_NAME, ToolSpec
 from lib.security import (
@@ -776,6 +777,8 @@ def _tool_error(exc: Exception) -> HTTPException:
         return HTTPException(status_code=422, detail={"code": "invalid_openapi", "message": str(exc)})
     if isinstance(exc, McpError):
         return HTTPException(status_code=422, detail={"code": "mcp_unavailable", "message": str(exc)})
+    if isinstance(exc, SampleError):
+        return HTTPException(status_code=422, detail={"code": "invalid_sample", "message": str(exc)})
     if isinstance(exc, tool_agents.AgentError):
         status = {"not_published": 404, "not_found": 404, "access_required": 403, "not_allowed": 403}.get(exc.code, 409)
         return HTTPException(status_code=status, detail={"code": exc.code, "message": exc.message})
@@ -787,7 +790,7 @@ def _tool_error(exc: Exception) -> HTTPException:
 
 
 TOOL_ERRORS = (tool_registry.ToolNotFoundError, tool_registry.ToolNameTakenError, tool_registry.ToolInUseError,
-               CatalogError, OpenApiError, McpError, tool_agents.AgentError, PipelineNotFoundError,
+               CatalogError, OpenApiError, McpError, SampleError, tool_agents.AgentError, PipelineNotFoundError,
                PipelineNotOwnedError)
 
 
@@ -906,6 +909,26 @@ async def api_update_tool(
 async def api_delete_tool(tool_id: str, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     try:
         await tool_registry.delete_tool(db, user, tool_id)
+    except TOOL_ERRORS as exc:
+        raise _tool_error(exc)
+
+
+@app.post("/api/tools/{tool_id}/sample")
+async def api_upload_tool_sample(
+    tool_id: str, file: UploadFile = File(...), user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Database d'esempio di uno strumento query_sql: file SQLite o script SQL."""
+    try:
+        return await tool_registry.save_sample(db, user, tool_id, file.filename or "", await file.read())
+    except TOOL_ERRORS as exc:
+        raise _tool_error(exc)
+
+
+@app.delete("/api/tools/{tool_id}/sample")
+async def api_delete_tool_sample(tool_id: str, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    try:
+        return await tool_registry.delete_sample(db, user, tool_id)
     except TOOL_ERRORS as exc:
         raise _tool_error(exc)
 

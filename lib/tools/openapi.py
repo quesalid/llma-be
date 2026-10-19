@@ -8,6 +8,9 @@
     - Parametri: quelli di percorso, query e header dell'operazione (e del
       percorso), più il corpo JSON (requestBody application/json) come
       proprietà "body"; i $ref locali (#/components/...) si risolvono.
+    - Risultato: lo schema JSON della prima risposta di successo (200, 201,
+      2XX, default) e i suoi esempi (executor.examples), che il simulatore
+      segue per rispondere come il servizio vero (lib.tools.sim.generated).
     - Effetto: GET/HEAD/OPTIONS lettura, DELETE irreversibile, gli altri
       scrittura; l'utente può cambiarlo prima di creare lo strumento.
     - Esecutore: metodo, URL (server della specifica o quello indicato
@@ -105,16 +108,38 @@ def _tool(spec: dict, server: str, path: str, method: str, operation: dict, shar
             required.append("body")
     description = " ".join(p.strip() for p in (operation.get("summary"), operation.get("description")) if p) \
         or f"{method.upper()} {path}"
+    result, examples = _success_response(spec, operation)
     return ToolSpec(
         name=snake_name(operation.get("operationId") or f"{method}_{path}"),
         description=description[:2000],
         parameters={"type": "object", "properties": properties, **({"required": sorted(set(required))} if required else {})},
         effect="read" if method in READ_METHODS else "irreversible" if method == "delete" else "write",
+        result=result,
         executor={"kind": "http", "method": method.upper(), "url": server + path, "parameterLocations": locations,
+                  **({"examples": examples} if examples else {}),
                   **({"auth": {"type": "bearer", "env": credentials_env}} if credentials_env else {})},
         credentials=[credentials_env] if credentials_env else [],
         source="openapi",
     )
+
+
+def _success_response(spec: dict, operation: dict) -> tuple[dict | None, list]:
+    """(schema, esempi) del corpo JSON della prima risposta di successo."""
+    responses = operation.get("responses") or {}
+    for code in ("200", "201", "202", "2XX", "default"):
+        # In YAML i codici senza virgolette diventano interi.
+        raw = responses.get(code) or (responses.get(int(code)) if code.isdigit() else None)
+        response = _resolve(spec, raw or {})
+        content = (response or {}).get("content", {}).get("application/json") or {}
+        if not content:
+            continue
+        examples = [content["example"]] if "example" in content else []
+        examples += [e.get("value") for e in (content.get("examples") or {}).values() if isinstance(e, dict) and "value" in e]
+        schema = content.get("schema")
+        if schema and "example" in schema and not examples:
+            examples = [schema["example"]]
+        return schema, examples[:3]
+    return None, []
 
 
 def _resolve(spec: dict, node, depth: int = 0):

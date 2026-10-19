@@ -98,8 +98,9 @@ def _http_request(config: dict) -> ToolSpec:
 def _calculator(config: dict) -> ToolSpec:
     return ToolSpec(
         name="calcolo",
-        description="Calcola un'espressione aritmetica (+, -, *, /, potenze, parentesi, percentuali come 0.22) e "
-                    "restituisce il risultato. Usalo per i conti invece di farli a mente.",
+        description="Calcola un'espressione aritmetica (+, -, *, /, potenze, parentesi, round, abs, min, max, sqrt; "
+                    "decimali con il punto, es. 0.22) e restituisce il risultato. Usalo per i conti invece di farli "
+                    "a mente.",
         parameters={"type": "object", "properties": {
             "espressione": {"type": "string", "description": "es. (1200 - 150) * 1.22"}}, "required": ["espressione"]},
         result={"type": "number"},

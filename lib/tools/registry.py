@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from lib.models import Pipeline, PipelineTool, Tool, User
 from lib.pipelines import PipelineNotFoundError, PipelineNotOwnedError
 from lib.tools import agents
+from lib.tools import samples
 from lib.tools.catalog import build_from_catalog
 from lib.tools.spec import ToolSpec
 
@@ -46,6 +47,7 @@ def tool_dict(tool: Tool) -> dict:
         "id": tool.id,
         **{field: getattr(tool, field) for field in SPEC_FIELDS},
         "version": tool.version,
+        "sample": tool.sample,
         "createdAt": tool.createdAt,
         "updatedAt": tool.updatedAt,
     }
@@ -116,6 +118,29 @@ async def delete_tool(db: AsyncSession, user: User, tool_id: str) -> None:
         raise ToolInUseError(pipelines)
     await db.delete(tool)
     await db.commit()
+    samples.delete_samples(tool.id)
+
+
+async def save_sample(db: AsyncSession, user: User, tool_id: str, filename: str, content: bytes) -> dict:
+    """Il database d'esempio di uno strumento query_sql (SampleError se non
+    va). Nella risposta, emptyTables: tabelle senza dati, che genererà il teacher."""
+    tool = await _owned_tool(db, user, tool_id)
+    saved, empty = samples.save_sample(tool.id, tool.executor, filename, content)
+    tool.sample = saved
+    tool.version += 1
+    tool.updatedAt = datetime.now(timezone.utc)
+    await db.commit()
+    return {**await _with_status(db, tool), "emptyTables": empty}
+
+
+async def delete_sample(db: AsyncSession, user: User, tool_id: str) -> dict:
+    tool = await _owned_tool(db, user, tool_id)
+    samples.delete_samples(tool.id)
+    tool.sample = None
+    tool.version += 1
+    tool.updatedAt = datetime.now(timezone.utc)
+    await db.commit()
+    return await _with_status(db, tool)
 
 
 async def pipeline_tools(db: AsyncSession, user: User, pipeline_id: str) -> list[dict]:

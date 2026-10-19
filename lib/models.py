@@ -157,6 +157,9 @@ class Tool(Base):
     # Nomi delle variabili d'ambiente con i segreti, mai i valori.
     credentials: Mapped[list[str]] = mapped_column(JSON, default=list)
     source: Mapped[str]
+    # Database d'esempio caricato per uno strumento query_sql (lib.tools.samples):
+    # nome del file nella cartella dello strumento, None = dati generati dal teacher.
+    sample: Mapped[str | None] = mapped_column(default=None)
     version: Mapped[int] = mapped_column(default=1)
     createdAt: Mapped[datetime] = mapped_column(default=lambda: datetime.now(timezone.utc))
     updatedAt: Mapped[datetime] = mapped_column(default=lambda: datetime.now(timezone.utc))
