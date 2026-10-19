@@ -72,6 +72,7 @@ from lib.pipelines import (
     update_task_profile,
 )
 from lib.task_profile import TaskProfile
+from lib.tools import agents as tool_agents
 from lib.tools import registry as tool_registry
 from lib.tools.catalog import CatalogError, catalog_entries
 from lib.tools.mcp import McpError, tools_from_mcp
@@ -730,6 +731,10 @@ class PipelineToolsRequest(BaseModel):
     toolIds: list[str]
 
 
+class AgentAccessRequest(BaseModel):
+    message: str = ""
+
+
 class ToolsRequest(BaseModel):
     tools: list[ToolSpec]
 
@@ -771,6 +776,9 @@ def _tool_error(exc: Exception) -> HTTPException:
         return HTTPException(status_code=422, detail={"code": "invalid_openapi", "message": str(exc)})
     if isinstance(exc, McpError):
         return HTTPException(status_code=422, detail={"code": "mcp_unavailable", "message": str(exc)})
+    if isinstance(exc, tool_agents.AgentError):
+        status = {"not_published": 404, "not_found": 404, "access_required": 403, "not_allowed": 403}.get(exc.code, 409)
+        return HTTPException(status_code=status, detail={"code": exc.code, "message": exc.message})
     if isinstance(exc, PipelineNotFoundError):
         return HTTPException(status_code=404, detail="Pipeline not found")
     if isinstance(exc, PipelineNotOwnedError):
@@ -779,7 +787,8 @@ def _tool_error(exc: Exception) -> HTTPException:
 
 
 TOOL_ERRORS = (tool_registry.ToolNotFoundError, tool_registry.ToolNameTakenError, tool_registry.ToolInUseError,
-               CatalogError, OpenApiError, McpError, PipelineNotFoundError, PipelineNotOwnedError)
+               CatalogError, OpenApiError, McpError, tool_agents.AgentError, PipelineNotFoundError,
+               PipelineNotOwnedError)
 
 
 @app.get("/api/tools/catalog")
@@ -796,6 +805,48 @@ async def api_list_tools(user: User = Depends(get_current_user), db: AsyncSessio
 async def api_create_tool(payload: ToolSpec, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     try:
         return await tool_registry.create_tool(db, user, payload)
+    except TOOL_ERRORS as exc:
+        raise _tool_error(exc)
+
+
+@app.get("/api/agents")
+async def api_agent_directory(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    """Gli agenti pubblicati che si possono usare come strumenti, con lo
+    stato dell'accesso per l'utente ("own", "pending", "approved", ...)."""
+    return await tool_agents.directory(db, user)
+
+
+@app.post("/api/agents/{pipeline_id}/access", status_code=201)
+async def api_request_agent_access(
+    pipeline_id: str, payload: AgentAccessRequest, user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        return await tool_agents.request_access(db, user, pipeline_id, payload.message)
+    except TOOL_ERRORS as exc:
+        raise _tool_error(exc)
+
+
+@app.get("/api/agents/access-requests")
+async def api_agent_access_requests(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    return await tool_agents.access_requests(db, user)
+
+
+@app.post("/api/agents/access-requests/{access_id}/{action}")
+async def api_decide_agent_access(
+    access_id: str, action: str, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)
+):
+    """action: approve, reject, revoke (proprietario dell'agente), cancel (richiedente)."""
+    try:
+        return await tool_agents.decide_access(db, user, access_id, action)
+    except TOOL_ERRORS as exc:
+        raise _tool_error(exc)
+
+
+@app.post("/api/tools/agent/{pipeline_id}", status_code=201)
+async def api_create_agent_tool(pipeline_id: str, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    try:
+        return await tool_registry.create_agent_tool(db, user, pipeline_id)
     except TOOL_ERRORS as exc:
         raise _tool_error(exc)
 

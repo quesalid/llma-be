@@ -172,6 +172,23 @@ class PipelineTool(Base):
     addedAt: Mapped[datetime] = mapped_column(default=lambda: datetime.now(timezone.utc))
 
 
+class AgentAccess(Base):
+    """Richiesta di usare come strumento l'agente pubblicato di un altro
+    utente (lib.tools.agents): vale per una versione (il job di Deployment
+    che l'ha pubblicata). status: pending, approved, rejected, revoked."""
+
+    __tablename__ = "agent_access"
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    agentPipeline: Mapped[str] = mapped_column(ForeignKey("pipelines.id"))
+    version: Mapped[str]
+    requester: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    status: Mapped[str] = mapped_column(default="pending")
+    message: Mapped[str] = mapped_column(default="")
+    requestedAt: Mapped[datetime] = mapped_column(default=lambda: datetime.now(timezone.utc))
+    decidedAt: Mapped[datetime | None] = mapped_column(default=None)
+
+
 class PipelineCorpusDocument(Base):
     __tablename__ = "pipeline_corpus_documents"
 

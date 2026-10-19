@@ -2,8 +2,10 @@
     Registro degli strumenti: quelli di ogni utente (tabella tools) e quelli
     scelti per ogni pipeline (pipeline_tools).
 
-    - Un utente vede e usa solo i suoi strumenti; gli agenti di altri utenti,
-      con l'assenso del proprietario, si aggiungeranno qui (piano, A4).
+    - Un utente vede e usa solo i suoi strumenti; uno strumento che chiede a
+      un altro agente (lib.tools.agents) è suo anche se l'agente è di un
+      altro utente, purché questo abbia dato l'assenso. Gli elenchi
+      riportano lo stato di questi strumenti (agentStatus).
     - Ogni modifica incrementa version.
     - Uno strumento usato da una pipeline non si cancella: prima va tolto
       dalla pipeline (ToolInUseError dice da quali).
@@ -16,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from lib.models import Pipeline, PipelineTool, Tool, User
 from lib.pipelines import PipelineNotFoundError, PipelineNotOwnedError
+from lib.tools import agents
 from lib.tools.catalog import build_from_catalog
 from lib.tools.spec import ToolSpec
 
@@ -54,7 +57,13 @@ def spec_of(tool: Tool) -> ToolSpec:
 
 async def list_tools(db: AsyncSession, user: User) -> list[dict]:
     result = await db.execute(select(Tool).where(Tool.owner == user.id).order_by(Tool.name))
-    return [tool_dict(t) for t in result.scalars().all()]
+    return [await _with_status(db, t) for t in result.scalars().all()]
+
+
+async def create_agent_tool(db: AsyncSession, user: User, pipeline_id: str) -> dict:
+    """Lo strumento chiedi_<agente> per un agente pubblicato (AgentError se
+    serve l'assenso o l'agente non è pubblicato)."""
+    return await create_tool(db, user, await agents.create_agent_tool(db, user, pipeline_id))
 
 
 async def create_tool(db: AsyncSession, user: User, spec: ToolSpec) -> dict:
@@ -115,7 +124,7 @@ async def pipeline_tools(db: AsyncSession, user: User, pipeline_id: str) -> list
         select(Tool).join(PipelineTool, PipelineTool.tool == Tool.id).where(PipelineTool.pipeline == pipeline_id)
         .order_by(Tool.name)
     )
-    return [tool_dict(t) for t in result.scalars().all()]
+    return [await _with_status(db, t) for t in result.scalars().all()]
 
 
 async def set_pipeline_tools(db: AsyncSession, user: User, pipeline_id: str, tool_ids: list[str]) -> list[dict]:
@@ -127,11 +136,18 @@ async def set_pipeline_tools(db: AsyncSession, user: User, pipeline_id: str, too
     duplicated = sorted({n for n in names if names.count(n) > 1})
     if duplicated:
         raise ToolNameTakenError(", ".join(duplicated))
+    for tool in tools:
+        status = await agents.agent_tool_status(db, tool)
+        if status not in (None, "ok"):
+            raise agents.AgentError("agent_unavailable", f"Lo strumento {tool.name} non è utilizzabile: "
+                                    + ("l'assenso è stato revocato." if status == "revoked" else
+                                       "l'agente non è più pubblicato in quella versione."))
+    await agents.check_delegation(db, pipeline_id, tools)
     await db.execute(delete(PipelineTool).where(PipelineTool.pipeline == pipeline_id))
     for tool in tools:
         db.add(PipelineTool(pipeline=pipeline_id, tool=tool.id))
     await db.commit()
-    return [tool_dict(t) for t in sorted(tools, key=lambda t: t.name)]
+    return [await _with_status(db, t) for t in sorted(tools, key=lambda t: t.name)]
 
 
 async def pipeline_tool_specs(db: AsyncSession, pipeline_id: str) -> list[dict]:
@@ -141,6 +157,14 @@ async def pipeline_tool_specs(db: AsyncSession, pipeline_id: str) -> list[dict]:
         .order_by(Tool.name)
     )
     return [{**spec_of(t).model_dump(), "id": t.id, "version": t.version} for t in result.scalars().all()]
+
+
+async def _with_status(db: AsyncSession, tool: Tool) -> dict:
+    data = tool_dict(tool)
+    status = await agents.agent_tool_status(db, tool)
+    if status is not None:
+        data["agentStatus"] = status
+    return data
 
 
 async def _check_name_free(db: AsyncSession, user: User, name: str) -> None:
