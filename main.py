@@ -72,6 +72,9 @@ from lib.pipelines import (
     update_task_profile,
 )
 from lib.task_profile import TaskProfile
+from lib.tools import registry as tool_registry
+from lib.tools.catalog import CatalogError, catalog_entries
+from lib.tools.spec import ToolSpec
 from lib.security import (
     JWT_MAX_SESSION_HOURS,
     TokenPayload,
@@ -713,6 +716,105 @@ async def api_update_task_profile(
         raise HTTPException(status_code=404, detail="Pipeline not found")
     except PipelineNotOwnedError:
         raise HTTPException(status_code=403, detail="Not authorized for this pipeline")
+
+
+# --- Strumenti dell'agente (lib.tools) -----------------------------------------
+
+class CatalogToolRequest(BaseModel):
+    config: dict = {}
+
+
+class PipelineToolsRequest(BaseModel):
+    toolIds: list[str]
+
+
+def _tool_error(exc: Exception) -> HTTPException:
+    if isinstance(exc, tool_registry.ToolNotFoundError):
+        return HTTPException(status_code=404, detail="Tool not found")
+    if isinstance(exc, tool_registry.ToolNameTakenError):
+        return HTTPException(status_code=409, detail={
+            "code": "tool_name_taken", "message": f"Esiste già uno strumento con nome {exc.name}."})
+    if isinstance(exc, tool_registry.ToolInUseError):
+        return HTTPException(status_code=409, detail={
+            "code": "tool_in_use", "message": f"Lo strumento è usato dalle pipeline: {', '.join(exc.pipelines)}.",
+            "pipelines": exc.pipelines})
+    if isinstance(exc, CatalogError):
+        return HTTPException(status_code=422, detail={"code": "invalid_tool_config", "message": str(exc)})
+    if isinstance(exc, PipelineNotFoundError):
+        return HTTPException(status_code=404, detail="Pipeline not found")
+    if isinstance(exc, PipelineNotOwnedError):
+        return HTTPException(status_code=403, detail="Not authorized for this pipeline")
+    raise exc
+
+
+TOOL_ERRORS = (tool_registry.ToolNotFoundError, tool_registry.ToolNameTakenError, tool_registry.ToolInUseError,
+               CatalogError, PipelineNotFoundError, PipelineNotOwnedError)
+
+
+@app.get("/api/tools/catalog")
+async def api_tool_catalog(user: User = Depends(get_current_user)):
+    return catalog_entries()
+
+
+@app.get("/api/tools")
+async def api_list_tools(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    return await tool_registry.list_tools(db, user)
+
+
+@app.post("/api/tools", status_code=201)
+async def api_create_tool(payload: ToolSpec, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    try:
+        return await tool_registry.create_tool(db, user, payload)
+    except TOOL_ERRORS as exc:
+        raise _tool_error(exc)
+
+
+@app.post("/api/tools/catalog/{catalog_id}", status_code=201)
+async def api_create_catalog_tool(
+    catalog_id: str, payload: CatalogToolRequest, user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        return await tool_registry.create_from_catalog(db, user, catalog_id, payload.config)
+    except TOOL_ERRORS as exc:
+        raise _tool_error(exc)
+
+
+@app.put("/api/tools/{tool_id}")
+async def api_update_tool(
+    tool_id: str, payload: ToolSpec, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)
+):
+    try:
+        return await tool_registry.update_tool(db, user, tool_id, payload)
+    except TOOL_ERRORS as exc:
+        raise _tool_error(exc)
+
+
+@app.delete("/api/tools/{tool_id}", status_code=204)
+async def api_delete_tool(tool_id: str, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    try:
+        await tool_registry.delete_tool(db, user, tool_id)
+    except TOOL_ERRORS as exc:
+        raise _tool_error(exc)
+
+
+@app.get("/api/pipelines/{pipeline_id}/tools")
+async def api_pipeline_tools(pipeline_id: str, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    try:
+        return await tool_registry.pipeline_tools(db, user, pipeline_id)
+    except TOOL_ERRORS as exc:
+        raise _tool_error(exc)
+
+
+@app.put("/api/pipelines/{pipeline_id}/tools")
+async def api_set_pipeline_tools(
+    pipeline_id: str, payload: PipelineToolsRequest, user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        return await tool_registry.set_pipeline_tools(db, user, pipeline_id, payload.toolIds)
+    except TOOL_ERRORS as exc:
+        raise _tool_error(exc)
 
 
 @app.get("/api/pipelines/{pipeline_id}/student-trial")

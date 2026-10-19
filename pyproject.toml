@@ -20,6 +20,7 @@ dependencies = [
     "anthropic>=1.0",
     "httpx>=0.28",
     "boto3>=1.40",
+    "jsonschema>=4.23",
 ]
 
 [project.optional-dependencies]

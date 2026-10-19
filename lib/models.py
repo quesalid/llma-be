@@ -1,7 +1,7 @@
 import enum
 from datetime import datetime, timezone
 
-from sqlalchemy import JSON, Enum, ForeignKey
+from sqlalchemy import JSON, Enum, ForeignKey, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from lib.db import Base
@@ -136,6 +136,40 @@ class Pipeline(Base):
     # Profilo del compito (lib.task_profile): {purpose, audience, language,
     # exampleRequests}. None = pipeline creata prima del profilo.
     taskProfile: Mapped[dict | None] = mapped_column(JSON, default=None)
+
+
+class Tool(Base):
+    """Uno strumento dell'agente di un utente (lib.tools.spec.ToolSpec), da
+    catalogo, personalizzato o un altro agente. version cresce a ogni
+    modifica: i run registrano la versione con cui sono stati addestrati."""
+
+    __tablename__ = "tools"
+    __table_args__ = (UniqueConstraint("owner", "name"),)
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    owner: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    name: Mapped[str]
+    description: Mapped[str]
+    parameters: Mapped[dict] = mapped_column(JSON)
+    result: Mapped[dict | None] = mapped_column(JSON, default=None)
+    effect: Mapped[str]
+    executor: Mapped[dict] = mapped_column(JSON)
+    # Nomi delle variabili d'ambiente con i segreti, mai i valori.
+    credentials: Mapped[list[str]] = mapped_column(JSON, default=list)
+    source: Mapped[str]
+    version: Mapped[int] = mapped_column(default=1)
+    createdAt: Mapped[datetime] = mapped_column(default=lambda: datetime.now(timezone.utc))
+    updatedAt: Mapped[datetime] = mapped_column(default=lambda: datetime.now(timezone.utc))
+
+
+class PipelineTool(Base):
+    """Gli strumenti scelti per una pipeline."""
+
+    __tablename__ = "pipeline_tools"
+
+    pipeline: Mapped[str] = mapped_column(ForeignKey("pipelines.id"), primary_key=True)
+    tool: Mapped[str] = mapped_column(ForeignKey("tools.id"), primary_key=True)
+    addedAt: Mapped[datetime] = mapped_column(default=lambda: datetime.now(timezone.utc))
 
 
 class PipelineCorpusDocument(Base):

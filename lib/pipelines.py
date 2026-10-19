@@ -22,6 +22,7 @@ from lib.models import (
     PipelinePhase,
     PipelinePhaseStatus,
     PipelinePhaseType,
+    PipelineTool,
     User,
 )
 from lib.student_models import resolve_student_model, snapshot_for
@@ -320,6 +321,7 @@ async def delete_pipeline(db: AsyncSession, user: User, pipeline_id: str) -> Non
 
     await db.execute(delete(PipelineCorpusDocument).where(PipelineCorpusDocument.pipeline == pipeline_id))
     await db.execute(delete(PipelinePhase).where(PipelinePhase.pipeline == pipeline_id))
+    await db.execute(delete(PipelineTool).where(PipelineTool.pipeline == pipeline_id))
     # I job si conservano come storia della pipeline, ma senza la pipeline non
     # hanno più senso: e siccome l'id deriva dal nome, una pipeline ricreata
     # con lo stesso nome li erediterebbe (es. un job 'completed' su una fase
