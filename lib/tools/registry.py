@@ -65,6 +65,23 @@ async def create_tool(db: AsyncSession, user: User, spec: ToolSpec) -> dict:
     return tool_dict(tool)
 
 
+async def create_tools(db: AsyncSession, user: User, specs: list[ToolSpec]) -> list[dict]:
+    """Più strumenti insieme (es. le operazioni scelte di una specifica
+    OpenAPI): tutti o nessuno, se un nome è già usato o ripetuto."""
+    names = [s.name for s in specs]
+    duplicated = sorted({n for n in names if names.count(n) > 1})
+    if duplicated:
+        raise ToolNameTakenError(", ".join(duplicated))
+    result = await db.execute(select(Tool.name).where(Tool.owner == user.id, Tool.name.in_(names)))
+    taken = sorted(result.scalars().all())
+    if taken:
+        raise ToolNameTakenError(", ".join(taken))
+    tools = [Tool(id=str(uuid4()), owner=user.id, **spec.model_dump()) for spec in specs]
+    db.add_all(tools)
+    await db.commit()
+    return [tool_dict(t) for t in tools]
+
+
 async def create_from_catalog(db: AsyncSession, user: User, catalog_id: str, config: dict | None) -> dict:
     """CatalogError se la voce non esiste o la configurazione non è valida."""
     return await create_tool(db, user, build_from_catalog(catalog_id, config))

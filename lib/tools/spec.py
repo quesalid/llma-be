@@ -116,3 +116,23 @@ def _check_schema(schema: dict, field: str) -> None:
         Draft202012Validator.check_schema(schema)
     except SchemaError as exc:
         raise ValueError(f"{field} non è un JSON Schema valido: {exc.message}") from exc
+
+
+def snake_name(text: str) -> str:
+    """Un nome di strumento valido da un identificativo qualsiasi (operationId,
+    nome MCP): camelCase e separatori diventano _."""
+    snake = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", text)
+    snake = "_".join(re.findall(r"[a-z0-9]+", snake.lower()))[:64]
+    if not snake or not snake[0].isalpha():
+        snake = f"op_{snake}"[:64]
+    return snake
+
+
+def with_unique_name(tool: ToolSpec, names: set[str]) -> ToolSpec:
+    """Lo strumento con un nome non ancora in names (aggiunge _2, _3...)."""
+    name, number = tool.name, 2
+    while name in names:
+        name = f"{tool.name[:60]}_{number}"
+        number += 1
+    names.add(name)
+    return tool.model_copy(update={"name": name})

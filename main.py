@@ -74,7 +74,9 @@ from lib.pipelines import (
 from lib.task_profile import TaskProfile
 from lib.tools import registry as tool_registry
 from lib.tools.catalog import CatalogError, catalog_entries
-from lib.tools.spec import ToolSpec
+from lib.tools.mcp import McpError, tools_from_mcp
+from lib.tools.openapi import OpenApiError, tools_from_openapi
+from lib.tools.spec import ENV_NAME, ToolSpec
 from lib.security import (
     JWT_MAX_SESSION_HOURS,
     TokenPayload,
@@ -728,6 +730,31 @@ class PipelineToolsRequest(BaseModel):
     toolIds: list[str]
 
 
+class ToolsRequest(BaseModel):
+    tools: list[ToolSpec]
+
+
+class OpenApiPreviewRequest(BaseModel):
+    # La specifica come testo (JSON o YAML) o già come oggetto JSON.
+    document: str | dict
+    baseUrl: str | None = None
+    credentialsEnv: str | None = None
+
+
+class McpPreviewRequest(BaseModel):
+    url: str
+    # Solo per leggere l'elenco: non viene salvato.
+    token: str | None = None
+    credentialsEnv: str | None = None
+
+
+def _check_env_name(name: str | None) -> None:
+    if name and not ENV_NAME.match(name):
+        raise HTTPException(status_code=422, detail={
+            "code": "invalid_credentials_env",
+            "message": "credentialsEnv è il nome di una variabile d'ambiente (es. CRM_API_KEY), non il segreto."})
+
+
 def _tool_error(exc: Exception) -> HTTPException:
     if isinstance(exc, tool_registry.ToolNotFoundError):
         return HTTPException(status_code=404, detail="Tool not found")
@@ -740,6 +767,10 @@ def _tool_error(exc: Exception) -> HTTPException:
             "pipelines": exc.pipelines})
     if isinstance(exc, CatalogError):
         return HTTPException(status_code=422, detail={"code": "invalid_tool_config", "message": str(exc)})
+    if isinstance(exc, OpenApiError):
+        return HTTPException(status_code=422, detail={"code": "invalid_openapi", "message": str(exc)})
+    if isinstance(exc, McpError):
+        return HTTPException(status_code=422, detail={"code": "mcp_unavailable", "message": str(exc)})
     if isinstance(exc, PipelineNotFoundError):
         return HTTPException(status_code=404, detail="Pipeline not found")
     if isinstance(exc, PipelineNotOwnedError):
@@ -748,7 +779,7 @@ def _tool_error(exc: Exception) -> HTTPException:
 
 
 TOOL_ERRORS = (tool_registry.ToolNotFoundError, tool_registry.ToolNameTakenError, tool_registry.ToolInUseError,
-               CatalogError, PipelineNotFoundError, PipelineNotOwnedError)
+               CatalogError, OpenApiError, McpError, PipelineNotFoundError, PipelineNotOwnedError)
 
 
 @app.get("/api/tools/catalog")
@@ -765,6 +796,36 @@ async def api_list_tools(user: User = Depends(get_current_user), db: AsyncSessio
 async def api_create_tool(payload: ToolSpec, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     try:
         return await tool_registry.create_tool(db, user, payload)
+    except TOOL_ERRORS as exc:
+        raise _tool_error(exc)
+
+
+@app.post("/api/tools/bulk", status_code=201)
+async def api_create_tools(payload: ToolsRequest, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    try:
+        return await tool_registry.create_tools(db, user, payload.tools)
+    except TOOL_ERRORS as exc:
+        raise _tool_error(exc)
+
+
+@app.post("/api/tools/openapi/preview")
+async def api_openapi_preview(payload: OpenApiPreviewRequest, user: User = Depends(get_current_user)):
+    """Gli strumenti candidati delle operazioni di una specifica OpenAPI:
+    l'utente sceglie quali tenere e li crea con /api/tools/bulk."""
+    _check_env_name(payload.credentialsEnv)
+    try:
+        return tools_from_openapi(payload.document, payload.baseUrl, payload.credentialsEnv)
+    except TOOL_ERRORS as exc:
+        raise _tool_error(exc)
+
+
+@app.post("/api/tools/mcp/preview")
+def api_mcp_preview(payload: McpPreviewRequest, user: User = Depends(get_current_user)):
+    """Gli strumenti di un server MCP (chiamata HTTP sincrona: FastAPI la
+    esegue in un thread)."""
+    _check_env_name(payload.credentialsEnv)
+    try:
+        return tools_from_mcp(payload.url, payload.token, payload.credentialsEnv)
     except TOOL_ERRORS as exc:
         raise _tool_error(exc)
 
