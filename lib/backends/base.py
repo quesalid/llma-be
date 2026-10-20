@@ -39,6 +39,9 @@ class RunSpec:
     # Il profilo del compito della pipeline (lib.task_profile), completo dei
     # valori predefiniti.
     task_profile: dict | None = None
+    # Gli strumenti della pipeline (lib.tools.registry.pipeline_tool_specs):
+    # ToolSpec con id, version e samplePath (database d'esempio di query_sql).
+    tools: list[dict] | None = None
 
 
 class RunState(str, enum.Enum):

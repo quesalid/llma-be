@@ -69,6 +69,7 @@ class Plugin(ABC):
         pipeline: Pipeline,
         input_model: dict | None = None,
         input_index: dict | None = None,
+        tools: list[dict] | None = None,
     ) -> RunSpec:
         """Traduce job, fase e pipeline nella RunSpec passata a
         ExecutionBackend.submit() (chiamato dal worker quando il job parte o
@@ -92,6 +93,7 @@ class Plugin(ABC):
             input_index=input_index,
             teacher=_teacher_spec(pipeline),
             task_profile=profile_for(pipeline.taskProfile, pipeline.description),
+            tools=tools,
         )
 
     @abstractmethod

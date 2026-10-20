@@ -331,6 +331,17 @@ class CloudBackend(ExecutionBackend):
                     remote_files.append(f"{MOUNT}/inputs/abstention/{number}.jsonl")
                     uploaded[remote_files[-1]] = str(path)
             input_model["abstentionFiles"] = remote_files
+        tools = None
+        if spec.tools is not None:
+            tools = []
+            for number, tool in enumerate(spec.tools):
+                sample = tool.get("samplePath")
+                if sample and Path(sample).exists():
+                    remote = f"{MOUNT}/inputs/tools/{number}/{Path(sample).name}"
+                    self._put_file(Path(sample), f"{prefix}inputs/tools/{number}/{Path(sample).name}")
+                    uploaded[remote] = sample
+                    tool = {**tool, "samplePath": remote}
+                tools.append(tool)
         input_index = spec.input_index
         if input_index is not None and input_index.get("path"):
             _require_dir(input_index["path"], "l'indice RAG")
@@ -339,7 +350,7 @@ class CloudBackend(ExecutionBackend):
             input_index = {**input_index, "path": f"{MOUNT}/inputs/index"}
         if self.copied_from_bucket:
             print(f"{self.copied_from_bucket} file in ingresso copiati dentro il bucket invece di ricaricarli", flush=True)
-        return replace(spec, input_model=input_model, input_index=input_index), uploaded
+        return replace(spec, input_model=input_model, input_index=input_index, tools=tools), uploaded
 
     def _put_dir(self, directory: Path, prefix: str) -> None:
         source = _bucket_key(directory)

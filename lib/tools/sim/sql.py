@@ -6,19 +6,24 @@
       teacher genera righe plausibili e coerenti con lo schema e le chiavi
       (fill_with_teacher). Il risultato si salva come file SQLite nella
       cartella del run, per riusarlo (e non ripagare il teacher).
-    - Esecuzione (SqlDatabase.query): una sola istruzione SELECT (o WITH),
-      in sola lettura; un authorizer di SQLite rifiuta letture fuori dalle
-      tabelle consentite e qualunque scrittura; al massimo max_rows righe.
-      Le query sono quelle del dialetto configurato, eseguite su SQLite: la
-      sintassi comune (SELECT, JOIN, WHERE, GROUP BY, funzioni aggregate) è
-      la stessa.
+    - Esecuzione (SqlDatabase.query): una sola query di lettura nel dialetto
+      configurato, eseguita su DuckDB con le sole tabelle consentite (vedi
+      la classe); al massimo max_rows righe.
+    - Schema (SqlDatabase.schema): tabelle, colonne e tipi, che la
+      descrizione dello strumento riporta perché il modello non debba
+      indovinarli; in esercizio lo si legge dal database vero.
 """
 import json
 import re
-from datetime import date
 import shutil
 import sqlite3
+from datetime import date, datetime
+from decimal import Decimal
 from pathlib import Path
+
+import duckdb
+import sqlglot
+from sqlglot import exp
 
 ROWS_PER_TABLE = 15
 MAX_SCRIPT_BYTES = 20_000_000
@@ -29,37 +34,122 @@ class SqlError(ValueError):
 
 
 class SqlDatabase:
-    def __init__(self, path: Path, allowed_tables: list[str], max_rows: int = 100):
+    """Il database di prova interrogabile dal modello. Le query si eseguono su
+    DuckDB, che accetta la sintassi PostgreSQL (INTERVAL, EXTRACT, DATE_TRUNC,
+    ILIKE, ...); quelle MySQL e SQLite si traducono con sqlglot. Tre difese:
+    il DuckDB in memoria contiene solo le tabelle consentite; sqlglot rifiuta
+    tutto ciò che non è una sola query di lettura su quelle tabelle; DuckDB
+    non può accedere ai file."""
+
+    def __init__(self, path: Path, allowed_tables: list[str], max_rows: int = 100, dialect: str = "postgresql"):
         self.path = Path(path)
         self.allowed = {t.lower() for t in allowed_tables}
         self.max_rows = max_rows
+        self.dialect = DIALECTS.get(dialect, "postgres")
+        self._duck = None
 
     def query(self, statement: str) -> dict:
-        text = str(statement).strip().rstrip(";").strip()
-        if not re.match(r"^(select|with)\b", text, re.IGNORECASE):
-            raise SqlError("Sono ammesse solo query SELECT.")
-        if ";" in text and sqlite3.complete_statement(text.split(";", 1)[0] + ";"):
-            raise SqlError("Una sola istruzione per volta.")
-        connection = sqlite3.connect(f"file:{self.path.as_posix()}?mode=ro", uri=True)
+        sql = self._checked(str(statement))
         try:
-            connection.set_authorizer(self._authorize)
-            cursor = connection.execute(text)
+            cursor = self._connection().execute(sql)
             columns = [d[0] for d in cursor.description or []]
             rows = cursor.fetchmany(self.max_rows + 1)
-        except sqlite3.DatabaseError as exc:
-            raise SqlError(f"Errore SQL: {exc}") from exc
-        finally:
-            connection.close()
+        except duckdb.Error as exc:
+            raise SqlError(f"Errore SQL: {str(exc).splitlines()[0]}") from exc
         truncated = len(rows) > self.max_rows
-        return {"colonne": columns, "righe": [list(r) for r in rows[: self.max_rows]],
+        return {"colonne": columns, "righe": [[_plain(v) for v in r] for r in rows[: self.max_rows]],
                 **({"troncato": True} if truncated else {})}
 
-    def _authorize(self, action, arg1, arg2, database, trigger):
-        if action == sqlite3.SQLITE_READ:
-            return sqlite3.SQLITE_OK if (arg1 or "").lower() in self.allowed else sqlite3.SQLITE_DENY
-        if action in (sqlite3.SQLITE_SELECT, sqlite3.SQLITE_FUNCTION, sqlite3.SQLITE_RECURSIVE):
-            return sqlite3.SQLITE_OK
-        return sqlite3.SQLITE_DENY
+    def schema(self) -> str:
+        """Le tabelle consentite con colonne e tipi, per la descrizione dello
+        strumento: "ordini(id INTEGER, data DATE, ...)"."""
+        connection = sqlite3.connect(self.path)
+        try:
+            lines = []
+            for table in self._tables(connection):
+                columns = ", ".join(f"{c[1]} {c[2] or 'TEXT'}".strip() for c in connection.execute(f'PRAGMA table_info("{table}")'))
+                lines.append(f"{table}({columns})")
+            return "; ".join(lines)
+        finally:
+            connection.close()
+
+    def _checked(self, statement: str) -> str:
+        text = statement.strip().rstrip(";").strip()
+        try:
+            trees = [t for t in sqlglot.parse(text, read=self.dialect) if t is not None]
+        except sqlglot.errors.ParseError as exc:
+            raise SqlError(f"Errore SQL: {str(exc).splitlines()[0]}") from exc
+        if len(trees) != 1:
+            raise SqlError("Una sola istruzione per volta.")
+        tree = trees[0]
+        if not isinstance(tree, exp.Query) or any(tree.find(kind) for kind in FORBIDDEN):
+            raise SqlError("Sono ammesse solo query SELECT.")
+        ctes = {c.alias_or_name.lower() for c in tree.find_all(exp.CTE)}
+        for table in tree.find_all(exp.Table):
+            name = table.name.lower()
+            if not name or not isinstance(table.this, exp.Identifier):
+                raise SqlError("Funzioni di tabella non ammesse: interroga solo le tabelle del database.")
+            if name in ctes and not table.db:
+                continue
+            if table.db or name not in self.allowed:
+                raise SqlError(f"Tabella non consultabile: {table.sql()}. Tabelle consentite: {', '.join(sorted(self.allowed))}.")
+        return text if self.dialect == "postgres" else tree.sql(dialect="duckdb")
+
+    def _connection(self):
+        if self._duck is None:
+            duck = duckdb.connect(":memory:")
+            source = sqlite3.connect(self.path)
+            try:
+                for table in self._tables(source):
+                    columns = list(source.execute(f'PRAGMA table_info("{table}")'))
+                    definition = ", ".join(f'"{c[1]}" {_duck_type(c[2])}' for c in columns)
+                    duck.execute(f'CREATE TABLE "{table}" ({definition})')
+                    rows = source.execute(f'SELECT * FROM "{table}"').fetchall()
+                    marks = ", ".join("?" for _ in columns)
+                    for row in rows:
+                        try:
+                            duck.execute(f'INSERT INTO "{table}" VALUES ({marks})', list(row))
+                        except duckdb.Error:
+                            continue  # un valore non convertibile (es. data malformata): riga scartata
+            finally:
+                source.close()
+            duck.execute("SET enable_external_access = false")
+            duck.execute("SET lock_configuration = true")
+            self._duck = duck
+        return self._duck
+
+    def _tables(self, connection) -> list[str]:
+        names = [r[0] for r in connection.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")]
+        return [n for n in names if n.lower() in self.allowed]
+
+
+DIALECTS = {"postgresql": "postgres", "mysql": "mysql", "sqlite": "sqlite"}
+FORBIDDEN = (exp.Insert, exp.Update, exp.Delete, exp.Create, exp.Drop, exp.Alter, exp.Command, exp.Into, exp.Merge)
+
+
+def _duck_type(declared: str | None) -> str:
+    kind = (declared or "").upper()
+    if "INT" in kind:
+        return "BIGINT"
+    if "TIMESTAMP" in kind or "DATETIME" in kind:
+        return "TIMESTAMP"
+    if "DATE" in kind:
+        return "DATE"
+    if any(k in kind for k in ("REAL", "FLOA", "DOUB", "NUM", "DEC")):
+        return "DOUBLE"
+    if "BOOL" in kind:
+        return "BOOLEAN"
+    return "VARCHAR"
+
+
+def _plain(value):
+    """Valori JSON: date e decimali come testo e numeri."""
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()
+    if isinstance(value, Decimal):
+        return float(value)
+    return value
 
 
 def prepare_database(sample: Path | None, schema_sql: str | None, output: Path) -> Path:
@@ -162,3 +252,24 @@ def _sqlite_compatible(script: str) -> str:
     script = re.sub(r"\bAUTO_INCREMENT\b", "", script, flags=re.IGNORECASE)
     script = re.sub(r"\)\s*ENGINE\s*=\s*\w+[^;]*;", ");", script, flags=re.IGNORECASE)
     return script.replace("`", '"')
+
+
+def invent_schema(teacher, tables: list[str], dialect: str, context: str = "") -> str:
+    """Senza database d'esempio, lo schema delle tabelle consentite lo propone
+    il teacher (il database vero non è raggiungibile dall'addestramento):
+    CREATE TABLE eseguibili su SQLite, con chiavi e colonne plausibili."""
+    from lib.runners.judge import parse_verdict
+
+    prompt = (
+        (f"{context}\n\n" if context else "")
+        + f"Un database {dialect} ha le tabelle: {', '.join(tables)}. Proponi uno schema plausibile per queste tabelle "
+        "(e solo queste): colonne con nomi e tipi realistici, chiave primaria, chiavi esterne tra le tabelle dove ha "
+        "senso. Istruzioni CREATE TABLE compatibili con SQLite (tipi INTEGER, TEXT, REAL, NUMERIC, DATE), le tabelle "
+        'referenziate prima. Rispondi con un JSON: {"sql": "CREATE TABLE ...; CREATE TABLE ...;"}'
+    )
+    reply = teacher.chat([{"role": "user", "content": prompt}], max_tokens=2000, json_mode=True,
+                         system="Progetti schemi di database. Rispondi solo con un oggetto JSON.")
+    script = str((parse_verdict(reply) or {}).get("sql") or "")
+    if "create table" not in script.lower():
+        raise SqlError("Il teacher non ha proposto uno schema per il database di prova.")
+    return script

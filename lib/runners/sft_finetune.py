@@ -308,6 +308,7 @@ def train_sft(
     progress_end: float,
     gradient_accumulation: int = GRADIENT_ACCUMULATION_STEPS,
     seed: int = SEED,
+    tools: list[dict] | None = None,
 ) -> SftResult:
     """Addestra l'adapter LoRA dello student (nuovo, o ripreso dalla fase
     precedente) sugli esempi di dataset e lo salva in run_dir/adapter.
@@ -332,8 +333,8 @@ def train_sft(
     if tokenizer.pad_token_id is None:
         tokenizer.pad_token = tokenizer.eos_token
 
-    train_examples = _tokenize_all(tokenizer, dataset.train)
-    eval_examples = _tokenize_all(tokenizer, dataset.eval)
+    train_examples = _tokenize_all(tokenizer, dataset.train, tools)
+    eval_examples = _tokenize_all(tokenizer, dataset.eval, tools)
     if not train_examples or not eval_examples:
         raise RunRejected(
             JobErrorCode.missing_training_data,
@@ -547,17 +548,20 @@ def target_modules(model, target_layers: str) -> list[str]:
     return sorted(names)
 
 
-def tokenize_conversation(tokenizer, messages: list[dict], max_length: int) -> dict | None:
+def tokenize_conversation(tokenizer, messages: list[dict], max_length: int, tools: list[dict] | None = None) -> dict | None:
     """input_ids della conversazione con le label solo sulle risposte
-    "assistant": il resto (system, domande, marcatori del template) vale -100
-    e non contribuisce alla loss. None se il troncamento elimina ogni risposta."""
-    input_ids = _chat_ids(tokenizer, messages)
+    "assistant" (anche le chiamate agli strumenti): il resto (system, domande,
+    risultati degli strumenti, marcatori del template) vale -100 e non
+    contribuisce alla loss. tools: gli strumenti nel formato "function", che
+    il chat template mette nel prompt di sistema. None se il troncamento
+    elimina ogni risposta."""
+    input_ids = _chat_ids(tokenizer, messages, tools=tools)
     labels = [-100] * len(input_ids)
     for index, message in enumerate(messages):
         if message["role"] != "assistant" or index == 0:
             continue
-        start = len(_chat_ids(tokenizer, messages[:index], add_generation_prompt=True))
-        end = len(_chat_ids(tokenizer, messages[: index + 1]))
+        start = len(_chat_ids(tokenizer, messages[:index], add_generation_prompt=True, tools=tools))
+        end = len(_chat_ids(tokenizer, messages[: index + 1], tools=tools))
         labels[start:end] = input_ids[start:end]
     input_ids, labels = input_ids[:max_length], labels[:max_length]
     if all(label == -100 for label in labels):
@@ -565,16 +569,16 @@ def tokenize_conversation(tokenizer, messages: list[dict], max_length: int) -> d
     return {"input_ids": input_ids, "labels": labels}
 
 
-def _chat_ids(tokenizer, messages: list[dict], add_generation_prompt: bool = False) -> list[int]:
+def _chat_ids(tokenizer, messages: list[dict], add_generation_prompt: bool = False, tools: list[dict] | None = None) -> list[int]:
     return list(
         tokenizer.apply_chat_template(
-            messages, tokenize=True, add_generation_prompt=add_generation_prompt, return_dict=False
+            messages, tools=tools, tokenize=True, add_generation_prompt=add_generation_prompt, return_dict=False
         )
     )
 
 
-def _tokenize_all(tokenizer, conversations: list[list[dict]]) -> list[dict]:
-    examples = (tokenize_conversation(tokenizer, messages, MAX_LENGTH) for messages in conversations)
+def _tokenize_all(tokenizer, conversations: list[list[dict]], tools: list[dict] | None = None) -> list[dict]:
+    examples = (tokenize_conversation(tokenizer, messages, MAX_LENGTH, tools) for messages in conversations)
     return [example for example in examples if example is not None]
 
 

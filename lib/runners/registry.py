@@ -12,6 +12,7 @@ RUNNER_MODULES: dict[PipelinePhaseType, str] = {
     PipelinePhaseType.distillation: "lib.runners.distill",
     PipelinePhaseType.fine_tuning: "lib.runners.sft_finetune",
     PipelinePhaseType.rag: "lib.runners.rag_build",
+    PipelinePhaseType.tool_use: "lib.runners.tool_use",
     PipelinePhaseType.evaluation: "lib.runners.evaluate",
     PipelinePhaseType.deployment: "lib.runners.deploy",
     PipelinePhaseType.student_trial: "lib.runners.student_trial",

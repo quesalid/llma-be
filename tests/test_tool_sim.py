@@ -51,17 +51,36 @@ def test_sql_reads_only_the_allowed_tables(database):
     result = database.query("SELECT c.nome, SUM(o.totale) AS totale FROM clienti c JOIN ordini o ON o.cliente_id = c.id "
                             "GROUP BY c.nome ORDER BY totale DESC")
 
-    assert result == {"colonne": ["nome", "totale"], "righe": [["Rossi", 200], ["Bianchi", 50]]}
+    assert result == {"colonne": ["nome", "totale"], "righe": [["Rossi", 200.0], ["Bianchi", 50.0]]}
     assert database.query("SELECT * FROM ordini")["troncato"] is True  # più di max_rows righe
-    for statement, message in [("SELECT * FROM stipendi", "Errore SQL"),
-                               ("SELECT name FROM sqlite_master", "Errore SQL"),
+    for statement, message in [("SELECT * FROM stipendi", "Tabella non consultabile: stipendi"),
+                               ("SELECT name FROM sqlite_master", "Tabella non consultabile"),
+                               ("SELECT column_name FROM information_schema.columns", "Tabella non consultabile"),
+                               ("SELECT * FROM read_csv('/etc/passwd')", "Funzioni di tabella"),
                                ("DELETE FROM clienti", "solo query SELECT"),
                                ("SELECT 1; DROP TABLE clienti", "Una sola istruzione"),
-                               ("WITH x AS (SELECT * FROM stipendi) SELECT * FROM x", "Errore SQL")]:
+                               ("WITH x AS (SELECT * FROM stipendi) SELECT * FROM x", "stipendi"),
+                               ("SELECT nome FROM clienti WHERE", "Errore SQL")]:
         with pytest.raises(SqlError) as error:
             database.query(statement)
-        assert message in str(error.value)
-    assert len(database.query("SELECT * FROM clienti")["righe"]) == 2  # nulla è stato modificato
+        assert message in str(error.value), statement
+    assert database.query("WITH x AS (SELECT * FROM clienti) SELECT COUNT(*) FROM x")["righe"] == [[2]]
+
+
+def test_sql_speaks_the_configured_dialect_and_describes_its_schema(tmp_path):
+    path = prepare_database(None, "CREATE TABLE ordini (id INTEGER, data DATE, stato TEXT);"
+                            "INSERT INTO ordini VALUES (1, date('now', '-10 days'), 'aperto'), (2, '2020-01-01', 'chiuso');",
+                            tmp_path / "d.sqlite")
+    postgres = SqlDatabase(path, ["ordini"], dialect="postgresql")
+    mysql = SqlDatabase(path, ["ordini"], dialect="mysql")
+
+    recent = postgres.query("SELECT id, data FROM ordini WHERE data >= CURRENT_DATE - INTERVAL '3 months' AND stato ILIKE 'APER%'")
+    by_year = postgres.query("SELECT EXTRACT(YEAR FROM data) AS anno, COUNT(*) FROM ordini GROUP BY 1 ORDER BY 1")
+    mysql_recent = mysql.query("SELECT `id` FROM ordini WHERE data >= DATE_SUB(CURDATE(), INTERVAL 30 DAY)")
+
+    assert recent["righe"][0][0] == 1 and len(recent["righe"]) == 1 and isinstance(recent["righe"][0][1], str)
+    assert by_year["righe"][0] == [2020, 1] and mysql_recent["righe"] == [[1]]
+    assert postgres.schema() == "ordini(id INTEGER, data DATE, stato TEXT)"
 
 
 def test_empty_tables_are_filled_by_the_teacher(tmp_path):

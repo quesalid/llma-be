@@ -176,12 +176,18 @@ async def set_pipeline_tools(db: AsyncSession, user: User, pipeline_id: str, too
 
 
 async def pipeline_tool_specs(db: AsyncSession, pipeline_id: str) -> list[dict]:
-    """Gli strumenti della pipeline per i runner (RunSpec): spec e versione."""
+    """Gli strumenti della pipeline per i runner (RunSpec): spec, versione e
+    percorso locale del database d'esempio (query_sql), se c'è."""
     result = await db.execute(
         select(Tool).join(PipelineTool, PipelineTool.tool == Tool.id).where(PipelineTool.pipeline == pipeline_id)
         .order_by(Tool.name)
     )
-    return [{**spec_of(t).model_dump(), "id": t.id, "version": t.version} for t in result.scalars().all()]
+    specs = []
+    for tool in result.scalars().all():
+        path = samples.sample_path(tool.id, tool.sample)
+        specs.append({**spec_of(tool).model_dump(), "id": tool.id, "version": tool.version,
+                      "samplePath": str(path) if path and path.exists() else None})
+    return specs
 
 
 async def _with_status(db: AsyncSession, tool: Tool) -> dict:

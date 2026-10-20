@@ -29,6 +29,7 @@ TRAINING_PHASES = {
     PipelinePhaseType.distillation,
     PipelinePhaseType.fine_tuning,
     PipelinePhaseType.rlhf_dpo,
+    PipelinePhaseType.tool_use,
     PipelinePhaseType.population,
 }
 

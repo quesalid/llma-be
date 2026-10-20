@@ -20,6 +20,7 @@ def advance_job(
     backend: ExecutionBackend,
     input_model: dict | None = None,
     input_index: dict | None = None,
+    tools: list[dict] | None = None,
 ) -> None:
     """Un passo della macchina a stati di un job attivo, chiamato a ogni tick
     del worker (lib.tasks.run_job_step):
@@ -38,7 +39,7 @@ def advance_job(
         if job.status == JobStatus.waiting:
             job.status = JobStatus.ready
         elif job.status == JobStatus.ready:
-            handle = backend.submit(job, plugin.build_spec(job, phase, pipeline, input_model, input_index))
+            handle = backend.submit(job, plugin.build_spec(job, phase, pipeline, input_model, input_index, tools))
             if handle is None:
                 return
             job.externalRunId = handle
@@ -57,7 +58,7 @@ def advance_job(
             status = backend.poll(job)
             job.progressPercent = status.progress_percent
             if status.state == RunState.completed:
-                outputs = backend.collect_outputs(job, plugin.build_spec(job, phase, pipeline, input_model, input_index))
+                outputs = backend.collect_outputs(job, plugin.build_spec(job, phase, pipeline, input_model, input_index, tools))
                 plugin.finalize(job, phase, outputs)
                 job.status = JobStatus.completed
             elif status.state == RunState.failed:

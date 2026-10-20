@@ -15,6 +15,7 @@ from lib.model_lineage import input_index_for, input_model_for
 from lib.models import ComputeLocation, Job, JobStatus, MergeStatus, ModelClass, Pipeline, PipelinePhase
 from lib.plugins import get_plugin
 from lib.population import advance_one_class_tick
+from lib.tools.registry import pipeline_tool_specs
 
 load_dotenv()
 
@@ -103,6 +104,7 @@ async def _run_job_step_async(job_id: str) -> None:
             backend,
             input_model_for(phases, job.phaseIndex),
             input_index_for(phases, job.phaseIndex),
+            await pipeline_tool_specs(db, job.pipeline),
         )
 
         still_active = job.status in ACTIVE_JOB_STATUSES

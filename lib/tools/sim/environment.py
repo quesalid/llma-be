@@ -61,6 +61,8 @@ class Environment:
     databases: dict[str, SqlDatabase] = field(default_factory=dict)  # per nome dello strumento
     context: str = ""
     error_rate: float = 0.0
+    # Le prime forced_errors chiamate che possono fallire falliscono (scenari "errore dello strumento").
+    forced_errors: int = 0
     seed: int = 0
     calls: list[ToolCall] = field(default_factory=list)
     mailbox: list[dict] = field(default_factory=list)
@@ -91,7 +93,12 @@ class Environment:
             return ToolCall(name, arguments, False, error=f"Argomenti non validi ({where}): {problems[0].message}",
                             error_kind="invalid_arguments")
         catalog_id = (tool["executor"] or {}).get("catalogId")
-        if self.error_rate and catalog_id not in NEVER_FAILING and self._rng.random() < self.error_rate:
+        can_fail = catalog_id not in NEVER_FAILING
+        if can_fail and self.forced_errors > 0:
+            self.forced_errors -= 1
+            kind = self._rng.choice(sorted(INJECTED_ERRORS))
+            return ToolCall(name, arguments, False, error=INJECTED_ERRORS[kind], error_kind="injected")
+        if self.error_rate and can_fail and self._rng.random() < self.error_rate:
             kind = self._rng.choice(sorted(INJECTED_ERRORS))
             return ToolCall(name, arguments, False, error=INJECTED_ERRORS[kind], error_kind="injected")
         try:

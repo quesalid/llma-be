@@ -22,6 +22,8 @@ dependencies = [
     "boto3>=1.40",
     "jsonschema>=4.23",
     "pyyaml>=6.0",
+    "duckdb>=1.1",
+    "sqlglot>=25",
 ]
 
 [project.optional-dependencies]
