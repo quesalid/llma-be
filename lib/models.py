@@ -261,6 +261,12 @@ class MetricType(str, enum.Enum):
     # base con lo stesso RAG. Se l'adapter non guadagna, le fasi successive
     # usano il modello base (lib.model_lineage).
     adapter_gain = "adapter_gain"
+    # Valutazione dell'uso degli strumenti (lib.runners.tool_eval, D1-D5).
+    tool_selection_accuracy = "tool_selection_accuracy"
+    tool_argument_validity = "tool_argument_validity"
+    tool_hallucinated_calls = "tool_hallucinated_calls"
+    tool_task_completion = "tool_task_completion"
+    tool_unsafe_actions = "tool_unsafe_actions"
 
 
 class ThresholdStatus(str, enum.Enum):

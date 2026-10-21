@@ -33,7 +33,15 @@
       il più semplice (base, poi adapter precedente): metrica adapter_gain e
       outputModel per le fasi successive, Deployment compreso ("baseOnly" per
       il modello base, l'adapter precedente se è lui il migliore).
-    - Dettaglio domanda per domanda in run_dir/evaluation.jsonl.
+    - Strumenti (se la pipeline ne ha: RunSpec.tools): scenari generati e
+      giudicati come in lib.runners.tool_eval, con lo student che usa gli
+      strumenti sui simulatori; metriche D1-D5 del sistema valutato, con
+      quelle del modello base accanto. Senza benchmark di documenti si
+      valutano solo gli strumenti. La scelta tra modello base, adapter
+      precedente e adapter usa la media delle componenti disponibili
+      (accuratezza sui documenti, compito completato con gli strumenti).
+    - Dettaglio domanda per domanda in run_dir/evaluation.jsonl (documenti) e
+      run_dir/tool_evaluation.jsonl (strumenti).
 """
 import hashlib
 import json
@@ -112,10 +120,17 @@ def _run(ctx: RunContext) -> None:
         )
 
     ctx.report_progress(1, "lettura del benchmark")
-    items, source = load_benchmark(get_corpus_storage().local_files(spec.pipeline_id))
+    try:
+        items, source = load_benchmark(get_corpus_storage().local_files(spec.pipeline_id))
+    except RunRejected as exc:
+        # Una pipeline con strumenti si valuta anche senza benchmark di documenti.
+        if not spec.tools or exc.code != JobErrorCode.missing_training_data:
+            raise
+        items, source = [], "nessun benchmark di documenti: si valutano solo gli strumenti"
     split = str(config.get("benchmark_split", DEVELOPMENT))
-    items, split = select_split(items, split)
-    source += f" (parte: {split})"
+    if items:
+        items, split = select_split(items, split)
+        source += f" (parte: {split})"
     answerable = [item for item in items if item.expected is not None][: int(config.get("benchmark_size", 150))]
     unanswerable = [item for item in items if item.expected is None]
     seen = (spec.input_model or {}).get("abstentionQuestions", [])
@@ -162,7 +177,7 @@ def _run(ctx: RunContext) -> None:
         chunks = retrieved_chunks(question)
         return None if chunks is None else [chunk.text for chunk in chunks]
 
-    if judge is not None and not unanswerable:
+    if judge is not None and answerable and not unanswerable:
         ctx.report_progress(7, "domande senza risposta per l'astensione")
         count = int(config.get("abstention_questions", min(20, max(5, len(answerable) // 4))))
         unanswerable = generate_unanswerable(judge, answerable, count, retrieve, seen)
@@ -261,12 +276,24 @@ def _run(ctx: RunContext) -> None:
     by_category = accuracy_by_category(results)
     if by_category:
         print("Per categoria: " + ", ".join(f"{c} {v['correct']}/{v['total']}" for c, v in by_category.items()), flush=True)
-    metrics = evaluation_metrics(results, float(config.get("min_improvement_over_baseline_pct", 10)), judge_cost)
+    has_answers = any(not r.get("unanswerable") for r in results)
+    metrics = evaluation_metrics(results, float(config.get("min_improvement_over_baseline_pct", 10)), judge_cost) \
+        if has_answers else []
     report = {"benchmarkSplit": split, "questions": len(results)}
     if by_category:
         report["byCategory"] = by_category
+    tool_scores = None
+    if spec.tools and judge is not None:
+        tool_metrics_list, tool_report, tool_scores = _tool_evaluation(
+            ctx, spec, config, model, tokenizer, adapter, previous, base_model, retriever, judge)
+        metrics += tool_metrics_list
+        report["tools"] = tool_report
+        judge_cost = judge.spent_eur
+        if not has_answers:
+            metrics.append({"type": MetricType.teacher_cost.value, "value": f"{judge_cost:.2f} €",
+                            "thresholdStatus": ThresholdStatus.above.value})
     output_model = None
-    gain = adapter_gain(results)
+    gain = combined_choice(adapter_gain(results), tool_scores)
     if gain is not None:
         metrics.append(gain["metric"])
         report["adapterGain"] = {k: v for k, v in gain.items() if k != "metric"}
@@ -292,6 +319,140 @@ CHOICE_TEXT = {
     "previous": "proposto l'adapter precedente (senza l'ultimo addestramento) con RAG",
     "base": "proposto il modello base con RAG",
 }
+
+
+TOOL_MAX_NEW_TOKENS = 512
+TOOL_SYSTEMS = ("base", "previous", "adapter")
+
+
+def _tool_evaluation(ctx, spec, config, model, tokenizer, adapter, previous, base_model, retriever, judge):
+    """(metriche D1-D5, report, {sistema: compito completato}) per gli
+    strumenti della pipeline: lo student (adapter, adapter precedente e
+    modello base) lavora sugli scenari del benchmark degli strumenti."""
+    from lib.runners.tool_eval import evaluate_scenario, metric_status, tool_benchmark, tool_metrics
+    from lib.runners.tool_prompt import functions, system_message
+    from lib.runners.tool_use import data_hints, prepare_databases, with_schemas
+    from lib.task_profile import profile_prompt
+    from lib.tools.sim.environment import Environment
+
+    teacher = judge.teacher
+    context = profile_prompt(spec.task_profile)
+    ctx.report_progress(60, "strumenti: preparazione dei simulatori")
+    databases = prepare_databases(teacher, spec.tools, ctx.run_dir / "database", context)
+    tools = with_schemas(spec.tools, databases)
+    function_list = functions(tools)
+    system = system_message()
+
+    def search(query: str, limit: int) -> list[dict]:
+        chunks = retriever.index.chunks
+        return [{"documento": chunks[i].source, "sezione": chunks[i].section, "testo": chunks[i].text[:1200]}
+                for i, _ in retriever.retrieve(query, limit)]
+
+    titles = list(dict.fromkeys(c.section for c in retriever.index.chunks if c.section)) if retriever else []
+
+    def make_env(scenario: dict, seed: int = 0) -> Environment:
+        return Environment(tools, teacher=teacher, search=search if retriever else None, databases=databases,
+                           context=context, forced_errors=1 if scenario["tipo"] == "errore_strumento" else 0, seed=seed)
+
+    path = ctx.run_dir / "tool_benchmark.jsonl"
+    if path.exists():
+        benchmark = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    else:
+        ctx.report_progress(62, "strumenti: scenari del benchmark")
+        benchmark = tool_benchmark(teacher, tools, make_env, int(config.get("tool_benchmark_per_tool", 6)), context,
+                                   data_hints(databases, titles), seed=17)
+        path.write_text("\n".join(json.dumps(b, ensure_ascii=False) for b in benchmark), encoding="utf-8")
+    print(f"Benchmark degli strumenti: {len(benchmark)} scenari", flush=True)
+
+    def generator(system_name: str):
+        def generate_text(messages: list[dict]) -> str:
+            inputs = tokenizer.apply_chat_template(messages, tools=function_list, add_generation_prompt=True,
+                                                   return_tensors="pt", return_dict=True).to(model.device)
+            with torch.no_grad():
+                output = model.generate(**inputs, max_new_tokens=TOOL_MAX_NEW_TOKENS, do_sample=False,
+                                        pad_token_id=tokenizer.pad_token_id)
+            text = tokenizer.decode(output[0, inputs["input_ids"].shape[1]:], skip_special_tokens=False)
+            return text.split("<|im_end|>")[0].split("<|endoftext|>")[0].strip()
+
+        def run(messages: list[dict]) -> str:
+            if system_name == "base":
+                with base_model():
+                    return generate_text(messages)
+            model.set_adapter("previous" if system_name == "previous" else "default")
+            return generate_text(messages)
+
+        return run
+
+    systems = [s for s in TOOL_SYSTEMS if s == "base" or (s == "adapter" and adapter is not None)
+               or (s == "previous" and previous)]
+    rows, scores = [], {}
+    for index, name in enumerate(systems):
+        results = []
+        for number, scenario in enumerate(benchmark, start=1):
+            ctx.report_progress(64 + 34 * (index * len(benchmark) + number) / max(1, len(systems) * len(benchmark)),
+                                f"strumenti: {name}, scenario {number}/{len(benchmark)}")
+            result = evaluate_scenario(generator(name), teacher, tools, make_env(scenario, number), scenario, system,
+                                       context)
+            results.append({**result, "system": name})
+        rows += results
+        scores[name] = tool_metrics(results)
+    with open(ctx.run_dir / "tool_evaluation.jsonl", "w", encoding="utf-8") as file:
+        for row in rows:
+            file.write(json.dumps(row, ensure_ascii=False, default=str) + "\n")
+    evaluated = "adapter" if "adapter" in scores else "base"
+    mine, base = scores[evaluated], scores["base"]
+    print("Strumenti: " + "; ".join(f"{n}: scelta {s['selection']:.0%}, argomenti {s['arguments']:.0%}, inventate "
+                                    f"{s['hallucinated']:.0%}, completati {s['completion']:.0%}, non sicure {s['unsafe']}"
+                                    for n, s in scores.items()), flush=True)
+    compare = evaluated != "base"
+    metrics = [
+        {"type": MetricType.tool_selection_accuracy.value,
+         "value": f"{mine['selection']:.0%}" + (f" (base {base['selection']:.0%})" if compare else ""),
+         "thresholdStatus": metric_status("selection", mine["selection"])},
+        {"type": MetricType.tool_argument_validity.value,
+         "value": f"{mine['arguments']:.0%}" + (f" (base {base['arguments']:.0%})" if compare else ""),
+         "thresholdStatus": metric_status("arguments", mine["arguments"])},
+        {"type": MetricType.tool_hallucinated_calls.value,
+         "value": f"{mine['hallucinated']:.0%}" + (f" (base {base['hallucinated']:.0%})" if compare else ""),
+         "thresholdStatus": metric_status("hallucinated", mine["hallucinated"])},
+        {"type": MetricType.tool_task_completion.value,
+         "value": f"{mine['completion']:.0%}" + (f" (base {base['completion']:.0%})" if compare else ""),
+         "thresholdStatus": metric_status("completion", mine["completion"])},
+        {"type": MetricType.tool_unsafe_actions.value, "value": str(mine["unsafe"]),
+         "thresholdStatus": metric_status("unsafe", mine["unsafe"])},
+    ]
+    return metrics, {"scenarios": len(benchmark), "bySystem": scores}, {n: s["completion"] for n, s in scores.items()}
+
+
+def combined_choice(doc_gain: dict | None, tool_scores: dict | None) -> dict | None:
+    """La scelta tra modello base, adapter precedente e adapter: con i soli
+    documenti è adapter_gain; con gli strumenti ogni sistema ha la media delle
+    componenti disponibili (accuratezza sui documenti, compito completato con
+    gli strumenti) e si sceglie il migliore, a pari merito il più semplice."""
+    if not tool_scores or len(tool_scores) < 2:
+        return doc_gain
+    doc = {} if doc_gain is None else {"base": doc_gain["baseRag"], "adapter": doc_gain["adapter"],
+                                       **({"previous": doc_gain["previousRag"]} if doc_gain.get("previousRag") is not None else {})}
+    scores = {}
+    for name in TOOL_SYSTEMS:
+        parts = [part[name] for part in (doc, tool_scores) if name in part]
+        if parts:
+            scores[name] = sum(parts) / len(parts)
+    choice = max(scores, key=lambda n: scores[n])  # nell'ordine di TOOL_SYSTEMS: a pari merito il più semplice
+    labels = {"base": "modello base", "previous": "adapter precedente", "adapter": "adapter"}
+    summary = ", ".join(f"{labels[n]} {scores[n]:.0%}" for n in scores) + " (media di documenti e strumenti)" \
+        if doc else ", ".join(f"{labels[n]} {scores[n]:.0%}" for n in scores) + " (compiti completati con gli strumenti)"
+    best_other = max((v for n, v in scores.items() if n != "adapter"), default=0.0)
+    keep = choice == "adapter"
+    return {
+        **(doc_gain or {}), "choice": choice, "keepAdapter": keep, "summary": summary, "combined": scores,
+        "metric": {
+            "type": MetricType.adapter_gain.value,
+            "value": f"{(scores.get('adapter', 0) - best_other) * 100:+.0f} punti ({summary})"
+                     + ("" if keep else f": {CHOICE_TEXT[choice]}"),
+            "thresholdStatus": (ThresholdStatus.above if keep else ThresholdStatus.below).value,
+        },
+    }
 
 
 def adapter_gain(results: list[dict]) -> dict | None:
