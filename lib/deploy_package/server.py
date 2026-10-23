@@ -2,9 +2,17 @@
     Server dell'agente prodotto da una pipeline LLM Accademy.
 
     Espone un'API compatibile con quella di OpenAI (POST /v1/chat/completions),
-    così qualunque client OpenAI può usarlo cambiando solo l'indirizzo. A ogni
-    domanda, se il pacchetto contiene l'indice RAG, recupera i brani più
-    pertinenti e li passa al modello come contesto.
+    così qualunque client OpenAI può usarlo cambiando solo l'indirizzo.
+
+    - Senza strumenti: a ogni domanda, se il pacchetto contiene l'indice RAG,
+      recupera i brani più pertinenti e li passa al modello come contesto.
+    - Con gli strumenti della pipeline (tools.json): il modello li usa come
+      in addestramento e il server li esegue (agent_tools.py), con le
+      credenziali nelle variabili d'ambiente elencate in deployment.json; la
+      ricerca nei documenti diventa lo strumento cerca_documenti. Gli
+      strumenti passati dal client (campo tools) tornano al client come
+      tool_calls. La risposta riporta le chiamate eseguite (tool_trace) e
+      ogni chiamata resta nei file di traces/.
 
     Tutto ciò che serve è nella cartella del pacchetto (modello, indice,
     modelli di embedding e reranking): funziona anche senza rete.
@@ -13,6 +21,7 @@
             uvicorn server:app --host 0.0.0.0 --port 8000
 """
 import json
+import os
 import time
 import uuid
 from pathlib import Path
@@ -27,6 +36,9 @@ from transformers import AutoModel, AutoModelForCausalLM, AutoModelForSequenceCl
 # (lib/runners/lexical.py), copiato nel pacchetto accanto a questo file.
 from lexical import BM25, reciprocal_rank_fusion, section_expansions
 
+# Strumenti dell'agente: moduli copiati dal Deployment, senza dipendenze da lib/.
+from agent_tools import Runtime, TraceLog, run_agent
+
 ROOT = Path(__file__).resolve().parent
 MANIFEST = json.loads((ROOT / "deployment.json").read_text(encoding="utf-8"))
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
@@ -35,6 +47,7 @@ RERANK_CANDIDATES = 50
 RERANK_BATCH = 8
 NO_CONTEXT = "(Nessuna informazione pertinente trovata.)"
 HISTORY_QUESTIONS = 2  # domande precedenti usate per contestualizzare la ricerca
+SEARCH_LIMIT_CHARS = 1200  # testo di ogni brano per cerca_documenti, come in addestramento
 
 tokenizer = AutoTokenizer.from_pretrained(ROOT / "model")
 model = (
@@ -135,13 +148,24 @@ def retrieval_queries(messages: list[dict]) -> list[str]:
     la domanda da sola a tenere fuori i brani dell'argomento precedente. La
     media dei punteggi bilancia i due casi meglio del massimo, che nei cambi
     di argomento riempie il contesto di brani del tema precedente."""
-    questions = [m["content"].strip() for m in messages if m["role"] == "user" and m["content"].strip()]
+    questions = [(m["content"] or "").strip() for m in messages if m["role"] == "user" and (m["content"] or "").strip()]
     if len(questions) <= 1:
         return questions
     return [questions[-1], "\n".join(questions[-1 - HISTORY_QUESTIONS :])]
 
 
 retriever = Retriever(ROOT / "rag") if MANIFEST.get("rag") else None
+
+
+def search_documents(query: str, limit: int) -> list[dict]:
+    """cerca_documenti: i brani nel formato visto in addestramento."""
+    return [{"documento": p.get("source"), "sezione": p.get("section"), "testo": p["text"][:SEARCH_LIMIT_CHARS]}
+            for p in retriever.retrieve([query])[:limit]]
+
+
+TOOLS = json.loads((ROOT / "tools.json").read_text(encoding="utf-8")) if (ROOT / "tools.json").exists() else []
+TRACE_DIR = None if os.environ.get("LLMA_TRACE") == "0" else Path(os.environ.get("LLMA_TRACE_DIR", ROOT / "traces"))
+runtime = Runtime(TOOLS, search=search_documents if retriever else None, trace=TraceLog(TRACE_DIR)) if TOOLS else None
 
 
 def with_context(messages: list[dict], passages: list[dict] | None) -> list[dict]:
@@ -158,14 +182,19 @@ def with_context(messages: list[dict], passages: list[dict] | None) -> list[dict
 
 class ChatMessage(BaseModel):
     role: str
-    content: str
+    content: str | None = None
+    tool_calls: list[dict] | None = None
+    tool_call_id: str | None = None
+    name: str | None = None
 
 
 class ChatRequest(BaseModel):
     messages: list[ChatMessage]
     model: str | None = None
-    max_tokens: int = 256
+    max_tokens: int = 512
     temperature: float = 0.0
+    # Strumenti del client (formato OpenAI): il modello può chiamarli, il client li esegue.
+    tools: list[dict] | None = None
 
 
 app = FastAPI(title=MANIFEST["name"], version=MANIFEST["version"])
@@ -173,17 +202,17 @@ app = FastAPI(title=MANIFEST["name"], version=MANIFEST["version"])
 
 @app.get("/health")
 def health() -> dict:
-    return {"status": "ok", "model": MANIFEST["name"], "rag": retriever is not None, "device": DEVICE}
+    return {"status": "ok", "model": MANIFEST["name"], "rag": retriever is not None, "device": DEVICE,
+            "tools": sorted(runtime.tools) if runtime else [],
+            # Strumenti che falliranno finché non si impostano queste variabili d'ambiente.
+            "missingCredentials": runtime.missing_credentials() if runtime else {}}
 
 
-@app.post("/v1/chat/completions")
-@torch.no_grad()
-def chat_completions(request: ChatRequest) -> dict:
-    messages = [m.model_dump() for m in request.messages]
-    queries = retrieval_queries(messages)
-    passages = retriever.retrieve(queries) if retriever and queries else None
+def generate(conversation: list[dict], tools: list[dict] | None, request: "ChatRequest") -> tuple[str, int, int]:
+    """(testo, token del prompt, token generati). I marcatori <tool_call>
+    restano nel testo: li legge agent_tools."""
     inputs = tokenizer.apply_chat_template(
-        with_context(messages, passages), add_generation_prompt=True, return_tensors="pt", return_dict=True
+        conversation, tools=tools or None, add_generation_prompt=True, return_tensors="pt", return_dict=True
     ).to(DEVICE)
     sampling = {"do_sample": True, "temperature": request.temperature} if request.temperature > 0 else {"do_sample": False}
     output = model.generate(
@@ -191,24 +220,60 @@ def chat_completions(request: ChatRequest) -> dict:
         **sampling,
     )
     generated = output[0, inputs["input_ids"].shape[1] :]
-    prompt_tokens, completion_tokens = int(inputs["input_ids"].shape[1]), int(generated.shape[0])
+    text = tokenizer.decode(generated, skip_special_tokens=False)
+    text = text.split("<|im_end|>")[0].split("<|endoftext|>")[0].strip()
+    return text, int(inputs["input_ids"].shape[1]), int(generated.shape[0])
+
+
+def completion(message: dict, finish_reason: str, prompt_tokens: int, completion_tokens: int, **extra) -> dict:
     return {
         "id": f"chatcmpl-{uuid.uuid4().hex}",
         "object": "chat.completion",
         "created": int(time.time()),
         "model": MANIFEST["name"],
-        "choices": [
-            {
-                "index": 0,
-                "message": {"role": "assistant", "content": tokenizer.decode(generated, skip_special_tokens=True).strip()},
-                "finish_reason": "stop",
-            }
-        ],
+        "choices": [{"index": 0, "message": message, "finish_reason": finish_reason}],
         "usage": {
             "prompt_tokens": prompt_tokens,
             "completion_tokens": completion_tokens,
             "total_tokens": prompt_tokens + completion_tokens,
         },
-        # Non standard OpenAI: da dove viene il contesto usato per rispondere.
-        "sources": [p["source"] for p in passages or []],
+        **extra,
     }
+
+
+@app.post("/v1/chat/completions")
+@torch.no_grad()
+def chat_completions(request: ChatRequest) -> dict:
+    messages = [m.model_dump(exclude_none=True) for m in request.messages]
+    if runtime is not None or request.tools:
+        return agent_completion(messages, request)
+    messages = [{**m, "content": m.get("content") or ""} for m in messages]
+    queries = retrieval_queries(messages)
+    passages = retriever.retrieve(queries) if retriever and queries else None
+    text, prompt_tokens, completion_tokens = generate(with_context(messages, passages), None, request)
+    return completion(
+        {"role": "assistant", "content": text}, "stop", prompt_tokens, completion_tokens,
+        # Non standard OpenAI: da dove viene il contesto usato per rispondere.
+        sources=[p["source"] for p in passages or []],
+    )
+
+
+def agent_completion(messages: list[dict], request: ChatRequest) -> dict:
+    usage = [0, 0]
+
+    def step(conversation: list[dict], tools: list[dict]) -> str:
+        text, prompt_tokens, completion_tokens = generate(conversation, tools, request)
+        usage[0] += prompt_tokens
+        usage[1] += completion_tokens
+        return text
+
+    result = run_agent(step, runtime or Runtime([]), messages, request.tools)
+    message = {"role": "assistant", "content": result["content"]}
+    if result["tool_calls"]:
+        message["tool_calls"] = result["tool_calls"]
+    return completion(
+        message, result["finish_reason"], *usage,
+        # Non standard OpenAI: le chiamate eseguite dal server in questa richiesta.
+        tool_trace=[{k: r.get(k) for k in ("tool", "arguments", "ok", "result", "error", "blocked", "durationMs")}
+                    for r in result["trace"]],
+    )

@@ -78,3 +78,27 @@ def test_readme_examples_use_a_request_from_the_task_profile():
     # L'apostrofo è protetto dentro gli apici del comando curl.
     assert "Com'\\''è la procedura?" in readme
     assert 'python client_example.py "Com\'è la procedura?"' in readme
+
+
+def test_the_package_gets_the_pipeline_tools_without_registry_data():
+    from lib.tools.catalog import build_from_catalog
+
+    tool = {**build_from_catalog("calcolo", {}).model_dump(), "id": "t1", "version": 3, "samplePath": "data/x.db"}
+
+    assert deploy.package_tools([tool]) == [build_from_catalog("calcolo", {}).model_dump()]
+    assert deploy.package_tools(None) == []
+
+
+def test_readme_lists_tools_and_the_variables_to_set():
+    manifest = {
+        "name": "p-agent", "pipelineId": "p", "baseModel": "org/m", "adapterFromJob": None,
+        "modelDtype": "bfloat16", "modelSha256": "abc", "rag": None,
+        "tools": ["query_sql", "invia_email"], "toolCredentials": ["SMTP_URL", "SQL_DATABASE_URL"],
+    }
+
+    readme = deploy._readme(manifest, DeploymentFormat.docker_container)
+    plain = deploy._readme({**manifest, "tools": [], "toolCredentials": []}, DeploymentFormat.docker_container)
+
+    assert "## Strumenti" in readme and "`query_sql`, `invia_email`" in readme
+    assert "- `SMTP_URL`" in readme and "- `SQL_DATABASE_URL`" in readme and "conferma dell'utente" in readme
+    assert "## Strumenti" not in plain

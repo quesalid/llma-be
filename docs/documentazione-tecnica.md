@@ -93,7 +93,7 @@ Il software sta in due repository affiancati: `llma-be` (backend Python, include
 | `lib/plugins/` | Un plugin per tipo di fase: stima, costruzione della `RunSpec`, chiusura con metriche |
 | `lib/runners/` | Il codice che esegue davvero le fasi (torch, transformers, peft) in un processo separato |
 | `lib/tools/` | Strumenti dell'agente: formato, catalogo, import OpenAPI/MCP, agenti, registro, simulatori (`sim/`) |
-| `lib/deploy_package/` | File copiati nel pacchetto: `server.py` (API compatibile OpenAI), `client_example.py` |
+| `lib/deploy_package/` | File copiati nel pacchetto: `server.py` (API compatibile OpenAI), `agent_tools.py` (strumenti eseguiti nel pacchetto), `client_example.py`; `RUNTIME_MODULES` elenca i moduli di `lib/` copiati accanto al server |
 | `lib/teacher.py` | Client dei teacher (Mistral, OpenAI, Anthropic, Gemini, DeepSeek, Kimi), ritentativi, costi |
 | `lib/student_models.py`, `lib/model_catalog.py` | Catalogo degli student sincronizzato con Hugging Face, tier e snapshot |
 | `lib/feasibility.py`, `lib/preflight.py`, `lib/capabilities.py` | Può la fase girare su questa GPU? Con quale strategia (16 bit, 4 bit)? |
@@ -101,7 +101,7 @@ Il software sta in due repository affiancati: `llma-be` (backend Python, include
 | `lib/corpus.py`, `lib/corpus_storage.py` | Caricamento e archiviazione dei file del corpus |
 | `lib/crypto.py`, `lib/security.py` | Cifratura delle chiavi dei teacher, password e token JWT |
 | `lib/certificate.py` | Certificato firmato del Deployment |
-| `tests/` | 33 file pytest, 296 test |
+| `tests/` | 34 file pytest, 307 test |
 | `docs/` | Corpus di prova (`corpus-esteso`, `corpus-tecnico`), piani in PDF |
 | `static/` | Frontend compilato (non modificare a mano) |
 | `data/` | Database SQLite, corpus caricati, cartelle dei run, database d'esempio degli strumenti (escluso da git) |
@@ -176,7 +176,7 @@ Ogni runner chiude con metriche `{type, value, thresholdStatus}`, dove lo stato 
 
 ### Prompt condivisi
 
-Addestramento, valutazione e server del pacchetto devono dare al modello lo stesso testo. Per questo istruzioni e formati stanno in due moduli, da non duplicare: `runners/rag_prompt.py` (istruzione e brani del RAG) e `runners/tool_prompt.py` (istruzione e formato degli strumenti).
+Addestramento, valutazione e server del pacchetto devono dare al modello lo stesso testo. Per questo istruzioni e formati stanno in due moduli, da non duplicare: `runners/rag_prompt.py` (istruzione e brani del RAG) e `runners/tool_prompt.py` (istruzione, formato degli strumenti e lettura delle chiamate `<tool_call>`). `tool_prompt.py`, `tools/sim/calculator.py` e `tools/sql_guard.py` non importano nulla da `lib/`: il Deployment li copia nel pacchetto così come sono.
 
 ## 6. Esecuzione dei job
 
@@ -233,7 +233,7 @@ Un runner nuovo è un modulo con `run(ctx)` registrato in `lib/runners/registry.
 
 ## 7. Strumenti dell'agente
 
-Gli strumenti sono descritti tutti in un formato unico, `ToolSpec` (`lib/tools/spec.py`), qualunque sia la provenienza. L'addestramento li usa solo su simulatori; l'esecuzione reale nel pacchetto è il prossimo passo (vedi sezione 11).
+Gli strumenti sono descritti tutti in un formato unico, `ToolSpec` (`lib/tools/spec.py`), qualunque sia la provenienza. L'addestramento e la valutazione li usano su simulatori; il pacchetto li esegue davvero (vedi più sotto).
 
 ### Formato `ToolSpec`
 
@@ -308,10 +308,19 @@ SPA SvelteKit 2 con Svelte 5 (rune), Tailwind 4 e `adapter-static`: `npm run bui
 
 ### Pacchetto di deployment
 
-Il Deployment produce sempre `model/` (pesi fusi in safetensors, con sha256), `deployment.json` (manifest) e `README.md`. Nel formato `docker_container` aggiunge `rag/` (l'indice), `rag_models/` (modelli di embedding e reranker), `server.py`, `lexical.py`, `client_example.py`, `requirements.txt` e `Dockerfile`; l'immagine si costruisce solo con `LLMA_DEPLOY_BUILD_IMAGE=1`. `server.py` non importa nulla da `lib/` e gira da solo:
+Il Deployment produce sempre `model/` (pesi fusi in safetensors, con sha256), `deployment.json` (manifest) e `README.md`. Nel formato `docker_container` aggiunge `rag/` (l'indice), `rag_models/` (modelli di embedding e reranker), `server.py`, `client_example.py`, `requirements.txt`, `Dockerfile` e i moduli di `RUNTIME_MODULES` (`lexical.py`, `tool_prompt.py`, `agent_tools.py`, `calculator.py`, `sql_guard.py`); se la pipeline ha strumenti, anche `tools.json`, e il manifest elenca gli strumenti (`tools`) e le variabili d'ambiente da impostare (`toolCredentials`, solo i nomi). L'immagine si costruisce solo con `LLMA_DEPLOY_BUILD_IMAGE=1`. `server.py` non importa nulla da `lib/` e gira da solo:
 
-- `GET /health`
-- `POST /v1/chat/completions`: API compatibile OpenAI. Recupera i brani dall'indice con la stessa ricerca della pipeline (ibrida, reranker, espansione per sezione) e li mette nel prompt con l'istruzione del manifest (`contextInstruction`). Gli strumenti (`tools`) non sono ancora supportati.
+- `GET /health`: stato, strumenti e credenziali mancanti (`missingCredentials`).
+- `POST /v1/chat/completions`: API compatibile OpenAI. Senza strumenti recupera i brani dall'indice con la stessa ricerca della pipeline (ibrida, reranker, espansione per sezione) e li mette nel prompt con l'istruzione del manifest (`contextInstruction`). Con gli strumenti funziona da agente, come descritto sotto.
+
+**Agente con strumenti** (`agent_tools.py`, passo E del piano):
+
+- Il modello vede `TOOL_INSTRUCTION` e gli strumenti come in addestramento (la descrizione di `query_sql` riporta lo schema letto dal database vero); le chiamate `<tool_call>` le esegue il server, fino a 8 passi e 120 secondi per richiesta (`LLMA_AGENT_REQUEST_SECONDS`).
+- Esecutori reali: `calcolo`; `cerca_documenti` sull'indice del pacchetto; `query_sql` con SQLAlchemy sull'URL nella variabile configurata, stesso controllo di sola lettura del simulatore (`sql_guard.py`) e transazione sempre annullata; e-mail (la bozza torna al client, l'invio passa da SMTP); richiesta HTTP e API OpenAPI con `httpx` e token Bearer dalla variabile; strumenti MCP (`tools/call`); altri agenti tramite la loro API (`AGENTE_<NOME>_URL`).
+- Protezioni: argomenti validati sullo schema; nessuna chiamata identica a una già riuscita nella stessa richiesta; un'azione `write` o `irreversible` parte solo se l'ultimo messaggio dell'utente risponde a una domanda dell'assistente e non è un rifiuto, anche se il modello non ha chiesto conferma; la stessa azione non si ripete entro 10 minuti. Un'azione bloccata torna al modello come errore.
+- Strumenti del client: quelli passati nel campo `tools` tornano al client come `tool_calls` (`finish_reason` = `tool_calls`).
+- Tracce: ogni chiamata in `traces/chiamate-<giorno>.jsonl` (strumento, argomenti, esito, durata; mai i segreti) e, per la richiesta, nel campo non standard `tool_trace` della risposta.
+- Non ancora: l'approvazione di una persona (`human_escalation` della fase Guardrail) al posto della conferma dell'utente.
 
 Qualunque client OpenAI funziona cambiando `base_url`; `client_example.py` lo mostra per una domanda singola o una conversazione.
 
@@ -375,7 +384,7 @@ Per lavorare servono tre processi: Redis, il backend FastAPI e un worker Celery;
 
 ### Test
 
-- `python -m pytest -q` in `llma-be`: 296 test in circa 30 secondi, nessuna rete né GPU. I test dei runner che richiedono torch si saltano se il gruppo `gpu` non è installato.
+- `python -m pytest -q` in `llma-be`: 307 test in circa 30 secondi (di più su macchine lente), nessuna rete né GPU. I test dei runner che richiedono torch si saltano se il gruppo `gpu` non è installato.
 - I test usano database SQLite temporanei e fake per teacher, OVH, S3 e MCP (`tests/test_cloud_backend.py`, `tests/test_teacher.py`, `tests/test_tool_import.py`).
 - Convenzione: ogni modifica arriva con i suoi test; un nome di test descrive il comportamento atteso.
 
@@ -418,7 +427,7 @@ Le differenze di 2-3 domande sono dentro il rumore del giudice e del campione.
 
 - **Fine-tuning sui casi reali**: tende a far astenere il modello o ad accorciare le risposte; le correzioni hanno ridotto il problema senza eliminarlo.
 - **Domande multi-documento**: restano il punto debole del RAG (il recupero porta un solo documento).
-- **Tool use**: con decine di esempi sintetici l'addestramento sposta il comportamento in modo poco prevedibile; anche il modello base fa azioni di scrittura senza conferma.
+- **Tool use**: con decine di esempi sintetici l'addestramento sposta il comportamento in modo poco prevedibile; anche il modello base fa azioni di scrittura senza conferma (nel pacchetto il server le blocca finché l'utente non conferma).
 - **Prompt solo in italiano**: istruzioni di sistema e prompt del teacher sono in italiano; la lingua del profilo vale per le risposte generate.
 - **Fasi senza runner**: DPO, Guardrail, Popolazione.
 - **Revisione degli esempi incerti**: gli esempi sotto soglia restano in un file del run; manca l'interfaccia.
@@ -426,8 +435,8 @@ Le differenze di 2-3 domande sono dentro il rumore del giudice e del campione.
 
 ### Lavori aperti, in ordine
 
-1. **Istruzione degli strumenti**: dire al modello di usare sempre gli strumenti per i dati dell'azienda, mai la memoria.
-2. **Strumenti nel pacchetto (passo E del piano)**: `tools` nell'API compatibile OpenAI; esecuzione degli strumenti di catalogo, MCP e agenti con le credenziali del pacchetto; conferma obbligatoria prima di un'azione irreversibile anche se il modello non la chiede; blocco delle chiamate ripetute; tracce delle chiamate.
+1. **Misura dell'istruzione degli strumenti**: `TOOL_INSTRUCTION` ora dice di usare sempre gli strumenti per i dati dell'azienda; va rifatta la prova cloud del Tool use per vederne l'effetto.
+2. **Approvazione di una persona** per le azioni bloccate (`human_escalation`), con la fase Guardrail.
 3. **RAG come strumento** (`rag_mode`): confronto con il RAG nel prompt, soprattutto sulle domande multi-documento.
 4. **Prova manuale di uno strumento** dall'interfaccia, con i simulatori.
 5. **Fasi Guardrail e DPO**: runner reali.

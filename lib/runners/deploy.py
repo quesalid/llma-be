@@ -9,7 +9,11 @@
     - Formato "weights_only": il modello e un README.
     - Formato "docker_container": in più l'indice RAG con i suoi modelli di
       embedding e reranking, il server con API compatibile OpenAI
-      (lib/deploy_package/server.py) e il Dockerfile. L'immagine si
+      (lib/deploy_package/server.py) e il Dockerfile. Se la pipeline ha
+      strumenti, anche tools.json e i moduli che li eseguono
+      (lib/deploy_package/agent_tools.py e gli altri moduli di RUNTIME_MODULES); il
+      manifest elenca le variabili d'ambiente con le credenziali, mai i
+      valori. L'immagine si
       costruisce solo con LLMA_DEPLOY_BUILD_IMAGE=1 e Docker installato:
       con torch pesa diversi GB.
     - Formato "cloud_endpoint": non disponibile finché non c'è un backend cloud.
@@ -28,12 +32,14 @@ from peft import PeftModel
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
 from lib.backends.errors import RunRejected
+from lib.deploy_package import copy_runtime
 from lib.models import ArtifactType, DeploymentFormat, JobErrorCode
 from lib.runners.context import RunContext
 from lib.runners.rag_prompt import CONTEXT_INSTRUCTION
 from lib.runners.hf_download import download_model
 
 PACKAGE_TEMPLATE = Path(__file__).resolve().parents[1] / "deploy_package"
+TOOL_FIELDS = ("name", "description", "parameters", "result", "effect", "executor", "credentials", "source")
 PACKAGE_VERSION = "1"
 # Domanda degli esempi del README quando il profilo del compito non ne ha.
 DEFAULT_EXAMPLE_REQUEST = "Che cosa puoi fare per me?"
@@ -63,13 +69,15 @@ def run(ctx: RunContext) -> None:
     model_sha256 = _sha256_files(model_files)
     model_mb = sum(f.stat().st_size for f in model_files) / 1024**2
 
-    rag = None
+    rag, tools = None, []
     if deployment_format == DeploymentFormat.docker_container:
         rag = _add_rag(package, spec.input_index, lambda share, message: ctx.report_progress(55 + 30 * share, message))
         for name in ("server.py", "requirements.txt", "Dockerfile", "client_example.py"):
             shutil.copyfile(PACKAGE_TEMPLATE / name, package / name)
-        # La ricerca per parole chiave del RAG ibrido: lo stesso codice della pipeline.
-        shutil.copyfile(Path(__file__).with_name("lexical.py"), package / "lexical.py")
+        copy_runtime(package)
+        tools = package_tools(spec.tools)
+        if tools:
+            (package / "tools.json").write_text(json.dumps(tools, indent=2, ensure_ascii=False), encoding="utf-8")
 
     name = f"{spec.pipeline_id}-agent"
     manifest = {
@@ -83,6 +91,9 @@ def run(ctx: RunContext) -> None:
         "modelDtype": "bfloat16",
         "rag": rag,
         "contextInstruction": CONTEXT_INSTRUCTION,
+        # Strumenti eseguiti dal server e variabili d'ambiente da impostare (solo i nomi).
+        "tools": [t["name"] for t in tools],
+        "toolCredentials": sorted({env for t in tools for env in t.get("credentials") or []}),
         # La prima richiesta d'esempio del profilo del compito, per gli esempi del README.
         "exampleRequest": next(iter((spec.task_profile or {}).get("exampleRequests") or []), DEFAULT_EXAMPLE_REQUEST),
         "createdAt": datetime.now(timezone.utc).isoformat(),
@@ -108,6 +119,12 @@ def run(ctx: RunContext) -> None:
             {"type": ArtifactType.certificate.value, "value": f"CERT-{model_sha256[:8].upper()}"},
         ]
     )
+
+
+def package_tools(tools: list[dict] | None) -> list[dict]:
+    """Gli strumenti della pipeline nel formato ToolSpec, senza i dati del
+    registro (id, versione, database d'esempio)."""
+    return [{k: t[k] for k in TOOL_FIELDS if k in t} for t in tools or []]
 
 
 def merge_model(base_repo: str, adapter: dict | None, output_dir: Path, progress) -> None:
@@ -245,4 +262,29 @@ def _readme(manifest: dict, deployment_format: DeploymentFormat) -> str:
             "python client_example.py --url http://localhost:8000/v1",
             "```",
         ]
+        if manifest.get("tools"):
+            lines += _tools_readme(manifest)
     return "\n".join(lines) + "\n"
+
+
+def _tools_readme(manifest: dict) -> list[str]:
+    credentials = manifest.get("toolCredentials") or []
+    return [
+        "",
+        "## Strumenti",
+        "",
+        "L'agente usa questi strumenti, eseguiti dal server: " + ", ".join(f"`{t}`" for t in manifest["tools"]) + ".",
+        "",
+        *(["Variabili d'ambiente da impostare (credenziali e indirizzi; `GET /health` elenca quelle mancanti):", "",
+           *[f"- `{env}`" for env in credentials], ""] if credentials else []),
+        "- Database (`query_sql`): URL SQLAlchemy, es. `postgresql+psycopg://utente:password@host/db`; installare il "
+        "driver (`psycopg`, `pymysql`) e usare un utente con soli permessi di lettura.",
+        "- E-mail in invio: `smtps://utente:password@host:465` o `smtp://...:587`, mittente in `?from=`.",
+        "- Altri agenti: l'indirizzo della loro API, es. `http://agente:8000/v1`.",
+        "",
+        "Un'azione che modifica dati o non si annulla parte solo dopo la conferma dell'utente, anche se il modello "
+        "non la chiede; la stessa azione non si ripete entro 10 minuti. Ogni chiamata è registrata in "
+        "`traces/chiamate-<giorno>.jsonl` (cartella cambiabile con `LLMA_TRACE_DIR`, `LLMA_TRACE=0` per spegnere). "
+        "La risposta riporta le chiamate eseguite nel campo `tool_trace`; gli strumenti passati dal client nel campo "
+        "`tools` tornano al client come `tool_calls`.",
+    ]

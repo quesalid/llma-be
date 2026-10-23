@@ -71,7 +71,8 @@ def _email(config: dict) -> ToolSpec:
         }, "required": ["a", "oggetto", "testo"]},
         effect="irreversible" if send else "write",
         executor={"kind": "catalog", "catalogId": "email", "config": config},
-        credentials=[config["smtp_env"]],
+        # La bozza torna all'utente: il server di posta serve solo per inviare.
+        credentials=[config["smtp_env"]] if send else [],
         source="catalog",
     )
 

@@ -22,15 +22,11 @@ from decimal import Decimal
 from pathlib import Path
 
 import duckdb
-import sqlglot
-from sqlglot import exp
+
+from lib.tools.sql_guard import DIALECTS, SqlError, check_read_query  # noqa: F401 - SqlError per chi importa da qui
 
 ROWS_PER_TABLE = 15
 MAX_SCRIPT_BYTES = 20_000_000
-
-
-class SqlError(ValueError):
-    """Query rifiutata o fallita (messaggio restituito al modello)."""
 
 
 class SqlDatabase:
@@ -74,25 +70,7 @@ class SqlDatabase:
             connection.close()
 
     def _checked(self, statement: str) -> str:
-        text = statement.strip().rstrip(";").strip()
-        try:
-            trees = [t for t in sqlglot.parse(text, read=self.dialect) if t is not None]
-        except sqlglot.errors.ParseError as exc:
-            raise SqlError(f"Errore SQL: {str(exc).splitlines()[0]}") from exc
-        if len(trees) != 1:
-            raise SqlError("Una sola istruzione per volta.")
-        tree = trees[0]
-        if not isinstance(tree, exp.Query) or any(tree.find(kind) for kind in FORBIDDEN):
-            raise SqlError("Sono ammesse solo query SELECT.")
-        ctes = {c.alias_or_name.lower() for c in tree.find_all(exp.CTE)}
-        for table in tree.find_all(exp.Table):
-            name = table.name.lower()
-            if not name or not isinstance(table.this, exp.Identifier):
-                raise SqlError("Funzioni di tabella non ammesse: interroga solo le tabelle del database.")
-            if name in ctes and not table.db:
-                continue
-            if table.db or name not in self.allowed:
-                raise SqlError(f"Tabella non consultabile: {table.sql()}. Tabelle consentite: {', '.join(sorted(self.allowed))}.")
+        text, tree = check_read_query(statement, self.allowed, self.dialect)
         return text if self.dialect == "postgres" else tree.sql(dialect="duckdb")
 
     def _connection(self):
@@ -122,10 +100,6 @@ class SqlDatabase:
         names = [r[0] for r in connection.execute(
             "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")]
         return [n for n in names if n.lower() in self.allowed]
-
-
-DIALECTS = {"postgresql": "postgres", "mysql": "mysql", "sqlite": "sqlite"}
-FORBIDDEN = (exp.Insert, exp.Update, exp.Delete, exp.Create, exp.Drop, exp.Alter, exp.Command, exp.Into, exp.Merge)
 
 
 def _duck_type(declared: str | None) -> str:

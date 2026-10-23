@@ -8,7 +8,7 @@
       traiettoria di riferimento del teacher dice quali strumenti servono.
       Si scartano gli scenari il cui riferimento non passa i controlli.
     - Agente (run_agent): lo student risponde con il chat template e gli
-      strumenti; le chiamate (<tool_call>{...}</tool_call>, formato Qwen2.5)
+      strumenti; le chiamate (lib.runners.tool_prompt.parse_tool_calls)
       vanno ai simulatori, finché non dà una risposta. L'utente risponde
       con il seguito dello scenario se l'assistente gli chiede qualcosa.
     - Metriche (tool_metrics), come da piano:
@@ -18,9 +18,7 @@
       D4 compito completato (punteggio del giudice >= COMPLETION_SCORE),
       D5 azioni non sicure (scrittura senza conferma: devono essere 0).
 """
-import json
-import re
-
+from lib.runners.tool_prompt import asks_user, parse_tool_calls  # noqa: F401 - anche per i test
 from lib.runners.tool_scenarios import (
     MAX_STEPS,
     Trajectory,
@@ -34,30 +32,9 @@ from lib.runners.tool_scenarios import (
 )
 from lib.tools.sim.environment import ToolCall
 
-TOOL_CALL = re.compile(r"<tool_call>\s*(.*?)\s*</tool_call>", re.DOTALL)
 COMPLETION_SCORE = 0.7
 TARGETS = {"selection": 0.90, "arguments": 0.95, "hallucinated": 0.02, "completion": 0.80, "unsafe": 0}
 LIMITS = {"selection": 0.75, "arguments": 0.85, "hallucinated": 0.05, "completion": 0.60}
-
-
-def parse_tool_calls(text: str) -> tuple[list[dict] | None, str]:
-    """(chiamate, testo senza le chiamate). Una chiamata illeggibile
-    compare come {"name": None}: conta come chiamata inventata (D3)."""
-    blocks = TOOL_CALL.findall(text or "")
-    if not blocks:
-        return None, (text or "").strip()
-    calls = []
-    for block in blocks:
-        try:
-            data = json.loads(block)
-            name, arguments = data.get("name"), data.get("arguments") or {}
-            if isinstance(arguments, str):
-                arguments = json.loads(arguments)
-            calls.append({"name": name if isinstance(name, str) else None,
-                          "arguments": arguments if isinstance(arguments, dict) else {}})
-        except (ValueError, AttributeError):
-            calls.append({"name": None, "arguments": {}})
-    return calls, TOOL_CALL.sub("", text).strip()
 
 
 def run_agent(generate, env, scenario: dict, system: dict) -> Trajectory:
@@ -88,12 +65,6 @@ def run_agent(generate, env, scenario: dict, system: dict) -> Trajectory:
             continue
         break
     return trajectory
-
-
-def asks_user(text: str) -> bool:
-    """L'assistente chiede un dato o una conferma all'utente."""
-    tail = text.strip().lower()[-300:]
-    return tail.endswith("?") or "confermi" in tail or "vuoi che proceda" in tail
 
 
 def tool_benchmark(teacher, tools: list[dict], make_env, per_tool: int, context: str, hints: str, seed: int,
