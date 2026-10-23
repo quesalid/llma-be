@@ -80,7 +80,9 @@ def test_benchmark_keeps_only_scenarios_with_a_valid_reference():
 
     benchmark = te.tool_benchmark(Reference(), [CALC], lambda scenario: Environment([CALC]), 6, "", "", seed=3)
 
-    assert benchmark and {b["tipo"] for b in benchmark} == {"una_chiamata"}
+    # Il riferimento chiama sempre calcolo: valido per una chiamata e per fuori ambito (una lettura), non per
+    # nessuno strumento né per argomento mancante.
+    assert {b["tipo"] for b in benchmark} == {"una_chiamata", "fuori_ambito"}
     assert all(b["strumenti"] == ["calcolo"] for b in benchmark)
 
 

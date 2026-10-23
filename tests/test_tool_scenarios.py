@@ -1,3 +1,4 @@
+import hashlib
 import json
 from types import SimpleNamespace
 
@@ -142,10 +143,14 @@ def test_tool_use_runner_generates_checks_and_trains(tmp_path, monkeypatch):
 
     examples = [json.loads(l) for l in (tmp_path / "esempi.jsonl").read_text(encoding="utf-8").splitlines()]
     accepted = [e for e in examples if not e["problems"]]
-    # Le catene con una sola chiamata diventano "una chiamata"; nessuno strumento, fuori ambito e argomento
-    # mancante (il teacher finto chiama sempre calcolo) si scartano.
-    assert {e["type"] for e in accepted} == {"una_chiamata"} and len(accepted) >= 10
+    # Le catene con una sola chiamata diventano "una chiamata"; fuori ambito con una lettura va bene; nessuno
+    # strumento e argomento mancante (il teacher finto chiama sempre calcolo) si scartano.
+    assert {e["type"] for e in accepted} == {"una_chiamata", "fuori_ambito"} and len(accepted) >= 10
     assert {e["type"] for e in examples} == {"una_chiamata", "nessuno_strumento", "fuori_ambito", "argomento_mancante"}
+    # I tipi rimasti sotto quota ricevono altre richieste, per due giri al massimo.
+    scenarios = [json.loads(l) for l in (tmp_path / "scenari.jsonl").read_text(encoding="utf-8").splitlines()]
+    planned = ts.plan_counts([CALC], 30, int(hashlib.sha256(b"p").hexdigest()[:8], 16))
+    assert sum(s["tipo"] == "nessuno_strumento" for s in scenarios) > planned["nessuno_strumento"]
     assert trained["tools"] == functions([CALC])
     assert len(trained["dataset"].train) + len(trained["dataset"].eval) == len(accepted)
     assert trained["dataset"].train[0][0]["content"] == TOOL_INSTRUCTION

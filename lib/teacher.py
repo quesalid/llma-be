@@ -74,6 +74,11 @@ MAX_RETRIES = 4
 # Per questi si aspetta di più e più a lungo, separatamente dagli altri errori.
 RATE_LIMIT_RETRIES = 10
 RATE_LIMIT_MAX_WAIT_SECONDS = 60
+# Provider sovraccarico o giù (5xx): spesso per qualche minuto. Un job che
+# genera esempi per un'ora non deve fallire per questo: attese come per i
+# limiti di frequenza, circa 6 minuti in tutto prima di arrendersi.
+SERVER_ERROR_RETRIES = 8
+_SERVER_ERRORS = {500, 502, 503, 504, 529}
 # Stati per cui ha senso riprovare: troppe richieste, errori del provider.
 _RETRYABLE_STATUS = {408, 409, 429, 500, 502, 503, 504, 529}
 
@@ -174,7 +179,7 @@ class TeacherClient:
         if json_mode:
             body["response_format"] = {"type": "json_object"}
         headers = {"Authorization": f"Bearer {self.api_key}"}
-        attempt = rate_limited = 0
+        attempt = rate_limited = server_errors = 0
         while True:
             try:
                 response = httpx.post(f"{base_url}/chat/completions", json=body, headers=headers, timeout=self.timeout)
@@ -191,7 +196,11 @@ class TeacherClient:
                 self._wait_rate_limit(rate_limited, response.headers.get("retry-after"))
                 rate_limited += 1
                 continue
-            if response.status_code in _RETRYABLE_STATUS - {429} and attempt < self.max_retries:
+            if response.status_code in _SERVER_ERRORS and server_errors < SERVER_ERROR_RETRIES:
+                self._wait_rate_limit(server_errors, response.headers.get("retry-after"))
+                server_errors += 1
+                continue
+            if response.status_code in _RETRYABLE_STATUS - {429} - _SERVER_ERRORS and attempt < self.max_retries:
                 self._wait(attempt, response.headers.get("retry-after"))
                 attempt += 1
                 continue

@@ -109,13 +109,22 @@ def test_rejected_key_is_not_retried(sent):
 
 
 def test_provider_down_after_all_retries(sent):
-    sent.replies = [reply(503, {"error": {"message": "overloaded"}})] * 3
+    sent.replies = [reply(503, {"error": {"message": "overloaded"}})] * (teacher.SERVER_ERROR_RETRIES + 1)
 
     with pytest.raises(RunRejected) as raised:
         TeacherClient(MISTRAL, "k", max_retries=2).chat([{"role": "user", "content": "x"}])
 
     assert raised.value.code == JobErrorCode.teacher_unavailable
     assert "overloaded" in raised.value.message
+
+
+def test_a_provider_outage_of_a_few_minutes_is_waited_out(sent, monkeypatch):
+    waits = []
+    monkeypatch.setattr(teacher.time, "sleep", waits.append)
+    sent.replies = [reply(503)] * teacher.SERVER_ERROR_RETRIES + [ok_reply("di nuovo su")]
+
+    assert TeacherClient(MISTRAL, "k").chat([{"role": "user", "content": "x"}]) == "di nuovo su"
+    assert sum(waits) > 4 * 60
 
 
 def test_bad_request_is_reported_with_provider_message(sent):

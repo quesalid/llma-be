@@ -23,7 +23,6 @@ import re
 
 from lib.runners.tool_scenarios import (
     MAX_STEPS,
-    FOLLOW_UP_TYPES,
     Trajectory,
     _confirmed,
     check_trajectory,
@@ -81,12 +80,20 @@ def run_agent(generate, env, scenario: dict, system: dict) -> Trajectory:
                 trajectory.messages.append({"role": "tool", "name": result.tool, "content": result.content()})
             continue
         trajectory.messages.append({"role": "assistant", "content": rest})
-        if follow_up and (scenario["tipo"] in FOLLOW_UP_TYPES or rest.rstrip().endswith("?")):
+        # L'utente risponde solo se l'assistente gli ha chiesto qualcosa: se ha
+        # già agito, una conferma tardiva farebbe ripetere l'azione.
+        if follow_up and asks_user(rest):
             trajectory.messages.append({"role": "user", "content": follow_up})
             follow_up = None
             continue
         break
     return trajectory
+
+
+def asks_user(text: str) -> bool:
+    """L'assistente chiede un dato o una conferma all'utente."""
+    tail = text.strip().lower()[-300:]
+    return tail.endswith("?") or "confermi" in tail or "vuoi che proceda" in tail
 
 
 def tool_benchmark(teacher, tools: list[dict], make_env, per_tool: int, context: str, hints: str, seed: int,

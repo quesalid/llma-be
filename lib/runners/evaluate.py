@@ -359,7 +359,7 @@ def _tool_evaluation(ctx, spec, config, model, tokenizer, adapter, previous, bas
         benchmark = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
     else:
         ctx.report_progress(62, "strumenti: scenari del benchmark")
-        benchmark = tool_benchmark(teacher, tools, make_env, int(config.get("tool_benchmark_per_tool", 6)), context,
+        benchmark = tool_benchmark(teacher, tools, make_env, int(config.get("tool_benchmark_per_tool", 10)), context,
                                    data_hints(databases, titles), seed=17)
         path.write_text("\n".join(json.dumps(b, ensure_ascii=False) for b in benchmark), encoding="utf-8")
     print(f"Benchmark degli strumenti: {len(benchmark)} scenari", flush=True)

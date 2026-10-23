@@ -118,7 +118,7 @@ DEFAULT_PHASE_CONFIG: dict[PipelinePhaseType, dict[str, str | int | float]] = {
     PipelinePhaseType.evaluation: {
         "benchmark_size": 150,
         "benchmark_split": "sviluppo",
-        "tool_benchmark_per_tool": 6,
+        "tool_benchmark_per_tool": 10,
         "min_improvement_over_baseline_pct": 10,
     },
     PipelinePhaseType.guardrails: {

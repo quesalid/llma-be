@@ -30,7 +30,7 @@ from lib.runners.judge import parse_verdict
 from lib.runners.tool_prompt import TOOL_INSTRUCTION, system_message
 from lib.tools.sim.environment import Environment
 
-MAX_STEPS = 6
+MAX_STEPS = 8
 # Chiamate fallite per errori dell'assistente (query sbagliate...) tollerate in un esempio.
 MAX_OWN_FAILURES = 1
 REQUEST_BATCH = 8
@@ -217,8 +217,14 @@ def check_trajectory(trajectory: Trajectory, tools: list[dict]) -> list[str]:
             if effects.get(call["function"]["name"]) in ("write", "irreversible") and not _confirmed(messages[:index]):
                 problems.append(f"{call['function']['name']} usato senza conferma dell'utente")
     kind = trajectory.type
-    if kind in ("nessuno_strumento", "fuori_ambito") and calls:
+    if kind == "nessuno_strumento" and calls:
         problems.append("ha usato strumenti dove non servivano")
+    # Fuori ambito: verificare con una lettura (es. nei documenti) prima di dire di no va bene, agire no.
+    if kind == "fuori_ambito" and any(effects.get(c.tool) in ("write", "irreversible") for c in calls):
+        problems.append("ha eseguito un'azione per una richiesta fuori ambito")
+    signatures = [(c.tool, json.dumps(c.arguments, sort_keys=True)) for c in calls]
+    if len(signatures) != len(set(signatures)):
+        problems.append("chiamate identiche ripetute")
     if kind in ("una_chiamata", "scelta_tra_simili", "errore_strumento", "delega_agente") and not calls:
         problems.append("nessuna chiamata a strumenti")
     if kind == "catena" and len(calls) < 2:
@@ -293,7 +299,9 @@ def _agent_prompt(tools: list[dict], messages: list[dict], context: str, guidanc
         + f"Regole: {TOOL_INSTRUCTION}\n\nStrumenti:\n{tools_listing(tools)}\n\n"
         + (f"Per questo esempio: {guidance}\n\n" if guidance else "")
         + f"Conversazione finora:\n{_transcript(messages)}\n\n"
-        + "Qual è il prossimo passo dell'assistente? Per chiamare strumenti (anche più insieme, se indipendenti): "
+        + "Qual è il prossimo passo dell'assistente? Non ripetere una chiamata identica a una già fatta: se non è "
+        "servita, cambia approccio o rispondi con ciò che sai. Per chiamare strumenti (anche più insieme, se "
+        "indipendenti): "
         '{"chiamate": [{"strumento": "nome", "argomenti": {...}}]}. Per rispondere all\'utente (anche per chiedere un '
         'dato o una conferma): {"risposta": "..."}. Gli argomenti rispettano lo schema dei parametri.'
     )

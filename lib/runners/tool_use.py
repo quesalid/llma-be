@@ -24,6 +24,7 @@
 """
 import hashlib
 import json
+import math
 from pathlib import Path
 
 from lib.backends.errors import RunRejected
@@ -53,6 +54,8 @@ SCENARIOS_FILE = "scenari.jsonl"
 EXAMPLES_FILE = "esempi.jsonl"
 REVIEW_FILE = "da_rivedere.jsonl"
 GENERATION_END = 70
+TOP_UP_ROUNDS = 2
+TOP_UP_FACTOR = 1.5
 HINT_ROWS = 3
 HINT_TITLES = 40
 
@@ -80,12 +83,24 @@ def run(ctx: RunContext) -> None:
 
     per_tool = int(config.get("test_prompts_per_tool", DEFAULT_PER_TOOL))
     seed = int(hashlib.sha256(spec.pipeline_id.encode()).hexdigest()[:8], 16)
-    counts = plan_counts(tools, per_tool * len(tools), seed)
-    print(f"Strumenti: {', '.join(t['name'] for t in tools)}; scenari per tipo: {counts}", flush=True)
-    scenarios = _scenarios(ctx, teacher, tools, counts, context, budget, hints)
-
+    targets = plan_counts(tools, per_tool * len(tools), seed)
+    print(f"Strumenti: {', '.join(t['name'] for t in tools)}; esempi da ottenere per tipo: {targets}", flush=True)
     threshold = float(config.get("review_confidence_threshold", DEFAULT_THRESHOLD))
-    accepted, review, rejected = _examples(ctx, teacher, tools, scenarios, databases, search, context, threshold, budget)
+    # Bilanciamento: i tipi che restano sotto la quota di esempi accettati
+    # (es. conferma prima di scrivere) ricevono nuove richieste, per al più
+    # TOP_UP_ROUNDS giri; senza, l'addestramento impara soprattutto ad agire.
+    requests = dict(targets)
+    for round_number in range(TOP_UP_ROUNDS + 1):
+        scenarios = _scenarios(ctx, teacher, tools, requests, context, budget, hints)
+        accepted, review, rejected = _examples(ctx, teacher, tools, scenarios, databases, search, context, threshold,
+                                               budget)
+        have = {t: sum(r["type"] == t for r in accepted) for t in targets}
+        missing = {t: targets[t] - have[t] for t in targets if have[t] < targets[t]}
+        if not missing or round_number == TOP_UP_ROUNDS or _exhausted(teacher, budget):
+            break
+        made = {t: sum(s["tipo"] == t for s in scenarios) for t in targets}
+        requests = {t: made[t] + math.ceil(n * TOP_UP_FACTOR) for t, n in missing.items()}
+        print(f"Giro {round_number + 2}: altre richieste per i tipi sotto quota {missing}", flush=True)
     cost = teacher.usage.cost_eur(teacher.option)
     print(f"Esempi: {len(accepted)} accettati, {len(review)} da rivedere (sotto {threshold}), {len(rejected)} scartati "
           f"dai controlli; teacher {teacher.usage.requests} richieste, circa {cost:.2f} €", flush=True)
