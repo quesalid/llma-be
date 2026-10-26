@@ -1,5 +1,6 @@
 import hashlib
 import json
+import math
 from types import SimpleNamespace
 
 import pytest
@@ -147,10 +148,11 @@ def test_tool_use_runner_generates_checks_and_trains(tmp_path, monkeypatch):
     # strumento e argomento mancante (il teacher finto chiama sempre calcolo) si scartano.
     assert {e["type"] for e in accepted} == {"una_chiamata", "fuori_ambito"} and len(accepted) >= 10
     assert {e["type"] for e in examples} == {"una_chiamata", "nessuno_strumento", "fuori_ambito", "argomento_mancante"}
-    # I tipi rimasti sotto quota ricevono altre richieste, per due giri al massimo.
+    # I tipi rimasti sotto quota ricevono altre richieste; uno che in un giro non dà nessun esempio valido
+    # (nessuno strumento: il teacher finto chiama sempre calcolo) non ne riceve altre.
     scenarios = [json.loads(l) for l in (tmp_path / "scenari.jsonl").read_text(encoding="utf-8").splitlines()]
-    planned = ts.plan_counts([CALC], 30, int(hashlib.sha256(b"p").hexdigest()[:8], 16))
-    assert sum(s["tipo"] == "nessuno_strumento" for s in scenarios) > planned["nessuno_strumento"]
+    planned = ts.plan_counts([CALC], 30, int(hashlib.sha256(b"p").hexdigest()[:8], 16))["nessuno_strumento"]
+    assert sum(s["tipo"] == "nessuno_strumento" for s in scenarios) == planned + math.ceil(planned * tool_use.TOP_UP_FACTOR)
     assert trained["tools"] == functions([CALC])
     assert len(trained["dataset"].train) + len(trained["dataset"].eval) == len(accepted)
     assert trained["dataset"].train[0][0]["content"] == TOOL_INSTRUCTION
@@ -177,3 +179,13 @@ def test_training_labels_cover_tool_calls_and_answers_but_not_tool_results():
 
     assert '"name": "calcolo"' in learned and "Fa 5." in learned
     assert "risultato" not in learned and "Quanto fa" not in learned and "<tools>" not in learned
+
+
+def test_the_teacher_spend_of_the_phase_is_capped():
+    pytest.importorskip("torch", reason="dipendenze dei runner (gruppo 'gpu') non installate")
+    from lib.runners.tool_use import phase_budget
+
+    assert phase_budget(4.0, {}) == 2.5
+    assert phase_budget(4.0, {"teacher_budget_eur": 3}) == 3.0
+    assert phase_budget(1.0, {"teacher_budget_eur": 3}) == 1.0
+    assert phase_budget(None, {"teacher_budget_eur": None}) is None

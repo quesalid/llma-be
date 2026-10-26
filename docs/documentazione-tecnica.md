@@ -101,7 +101,7 @@ Il software sta in due repository affiancati: `llma-be` (backend Python, include
 | `lib/corpus.py`, `lib/corpus_storage.py` | Caricamento e archiviazione dei file del corpus |
 | `lib/crypto.py`, `lib/security.py` | Cifratura delle chiavi dei teacher, password e token JWT |
 | `lib/certificate.py` | Certificato firmato del Deployment |
-| `tests/` | 34 file pytest, 307 test |
+| `tests/` | 34 file pytest, 308 test |
 | `docs/` | Corpus di prova (`corpus-esteso`, `corpus-tecnico`), piani in PDF |
 | `static/` | Frontend compilato (non modificare a mano) |
 | `data/` | Database SQLite, corpus caricati, cartelle dei run, database d'esempio degli strumenti (escluso da git) |
@@ -158,7 +158,7 @@ Sei fasi su nove hanno un runner reale; DPO, Guardrail e Popolazione hanno solo 
 | 1 | Fine-tuning | `runners/sft_finetune.py` | SFT sui casi reali JSONL del corpus, anche nel formato RAG; risposte completate dal teacher; ripasso delle astensioni (max 20%) | Adapter (ricorda l'adapter precedente) | `lora_rank` 16, `lora_alpha` 32, `learning_rate` 1e-4, `epochs` 3, `case_answers` complete |
 | 2 | RAG | `runners/rag_build.py` | Indice vettoriale per sezioni, ricerca ibrida (embedding + BM25, fusione RRF), reranker, espansione per sezione | Indice (`outputIndex`), recall sul benchmark | `chunk_mode` sezioni, `top_k` 5, `hybrid_search` e `section_expansion` attive |
 | 3 | DPO | — | Previsto: preferenze da giudice e revisori | — | `beta` 0.1, `min_pairs_before_training` 150 |
-| 4 | Tool use | `runners/tool_use.py` | Scenari generati dal teacher ed eseguiti sui simulatori degli strumenti, verificati e giudicati; LoRA con gli strumenti nel chat template | Adapter, `esempi.jsonl`, `da_rivedere.jsonl` | `test_prompts_per_tool` 30, `review_confidence_threshold` 0.7 |
+| 4 | Tool use | `runners/tool_use.py` | Scenari generati dal teacher ed eseguiti sui simulatori degli strumenti, verificati e giudicati; LoRA con gli strumenti nel chat template | Adapter, `esempi.jsonl`, `da_rivedere.jsonl` | `test_prompts_per_tool` 30, `review_confidence_threshold` 0.7, `teacher_budget_eur` 2.5 |
 | 5 | Valutazione | `runners/evaluate.py` | Benchmark dei documenti (parte sviluppo/verifica) e degli strumenti, giudice LLM, confronto tra modello base, adapter precedente e adapter | Metriche, `evaluation.jsonl`, `tool_evaluation.jsonl`, scelta del modello per le fasi successive | `benchmark_split` sviluppo, `benchmark_size` 150, `tool_benchmark_per_tool` 10 |
 | 6 | Guardrail | — | Previsto: soglie di astensione, categorie sensibili, escalation | — | `violation_behavior` human\_escalation |
 | 7 | Popolazione | — (orchestrazione in `lib/population.py`) | Varianti del modello in parallelo e fusione | — | — |
@@ -272,7 +272,7 @@ Un `Environment` per scenario controlla ogni chiamata (strumento esistente, argo
 
 ### Fase Tool use e valutazione
 
-- **Scenari** (`runners/tool_scenarios.py`): 9 tipi (una chiamata, catena, nessuno strumento, argomento mancante, errore dello strumento, scelta tra simili, delega a un agente, conferma prima di scrivere, fuori ambito), scelti in base agli strumenti. Il teacher scrive le richieste e fa l'agente; controlli per tipo e un giudice decidono quali esempi entrano in addestramento. I tipi sotto quota ricevono altre richieste per al massimo 2 giri.
+- **Scenari** (`runners/tool_scenarios.py`): 9 tipi (una chiamata, catena, nessuno strumento, argomento mancante, errore dello strumento, scelta tra simili, delega a un agente, conferma prima di scrivere, fuori ambito), scelti in base agli strumenti. Il teacher scrive le richieste e fa l'agente; controlli per tipo e un giudice decidono quali esempi entrano in addestramento. I tipi sotto quota ricevono altre richieste per al massimo 2 giri, ma non un tipo per cui l'ultimo giro non ha dato nessun esempio valido. La spesa del teacher nella fase si ferma a `teacher_budget_eur` (mai oltre il budget della pipeline).
 - **Addestramento** (`runners/tool_use.py`): LoRA con gli strumenti nel chat template di Qwen2.5 (`tool_prompt.functions`), sistema `TOOL_INSTRUCTION`; la descrizione di `query_sql` riporta lo schema del database.
 - **Valutazione** (`runners/tool_eval.py`): benchmark di scenari nuovi con riferimento del teacher; lo student lavora con le chiamate nel formato `<tool_call>{...}</tool_call>`; metriche D1-D5 (scelta, argomenti validi, chiamate inventate, compito completato, azioni non sicure).
 
@@ -384,7 +384,7 @@ Per lavorare servono tre processi: Redis, il backend FastAPI e un worker Celery;
 
 ### Test
 
-- `python -m pytest -q` in `llma-be`: 307 test in circa 30 secondi (di più su macchine lente), nessuna rete né GPU. I test dei runner che richiedono torch si saltano se il gruppo `gpu` non è installato.
+- `python -m pytest -q` in `llma-be`: 308 test in circa 30 secondi (di più su macchine lente), nessuna rete né GPU. I test dei runner che richiedono torch si saltano se il gruppo `gpu` non è installato.
 - I test usano database SQLite temporanei e fake per teacher, OVH, S3 e MCP (`tests/test_cloud_backend.py`, `tests/test_teacher.py`, `tests/test_tool_import.py`).
 - Convenzione: ogni modifica arriva con i suoi test; un nome di test descrive il comportamento atteso.
 
@@ -435,7 +435,7 @@ Le differenze di 2-3 domande sono dentro il rumore del giudice e del campione.
 
 ### Lavori aperti, in ordine
 
-1. **Misura dell'istruzione degli strumenti**: `TOOL_INSTRUCTION` ora dice di usare sempre gli strumenti per i dati dell'azienda; va rifatta la prova cloud del Tool use per vederne l'effetto.
+1. **Misura dell'istruzione degli strumenti**: `TOOL_INSTRUCTION` dice di usare sempre gli strumenti per i dati dell'azienda, ma non per saluti o richieste fuori dall'azienda, e di chiedere prima i dati mancanti. La prima versione, senza le eccezioni, ha portato l'adapter dal 59% al 74% di compiti completati (base 71%), ma ha fatto scartare quasi tutti gli esempi "nessuno strumento" e "argomento mancante"; va rifatta la prova cloud con la versione attuale.
 2. **Approvazione di una persona** per le azioni bloccate (`human_escalation`), con la fase Guardrail.
 3. **RAG come strumento** (`rag_mode`): confronto con il RAG nel prompt, soprattutto sulle domande multi-documento.
 4. **Prova manuale di uno strumento** dall'interfaccia, con i simulatori.

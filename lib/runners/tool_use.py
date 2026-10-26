@@ -20,7 +20,10 @@
 
     Il lavoro si salva man mano (scenari.jsonl, esempi.jsonl, database di
     prova): alla ripresa il teacher non si ripaga. Budget: il teacher si
-    ferma alla spesa della pipeline; si addestra comunque sugli esempi fatti.
+    ferma a teacher_budget_eur (o prima, al budget della pipeline); si
+    addestra comunque sugli esempi fatti. I giri di integrazione saltano i
+    tipi per cui l'ultimo giro non ha dato nessun esempio valido: il teacher
+    non riesce a produrli e insistere costa senza risultato.
 """
 import hashlib
 import json
@@ -48,6 +51,7 @@ from lib.tools.sim.sql import SqlDatabase, empty_tables, fill_with_teacher, inve
 
 DEFAULT_PER_TOOL = 30
 DEFAULT_THRESHOLD = 0.7
+DEFAULT_TEACHER_BUDGET_EUR = 2.5
 EVAL_SHARE = 0.15
 SEARCH_LIMIT_CHARS = 1200
 SCENARIOS_FILE = "scenari.jsonl"
@@ -72,7 +76,7 @@ def run(ctx: RunContext) -> None:
         raise RunRejected(JobErrorCode.missing_training_data, "La fase Tool use richiede il teacher della pipeline.")
     ensure_training_device()
     teacher = teacher_client_from_spec(spec.teacher)
-    budget = teacher_budget_eur(spec.teacher)
+    budget = phase_budget(teacher_budget_eur(spec.teacher), config)
     context = profile_prompt(spec.task_profile)
 
     ctx.report_progress(2, "preparazione degli strumenti simulati")
@@ -89,17 +93,23 @@ def run(ctx: RunContext) -> None:
     # Bilanciamento: i tipi che restano sotto la quota di esempi accettati
     # (es. conferma prima di scrivere) ricevono nuove richieste, per al più
     # TOP_UP_ROUNDS giri; senza, l'addestramento impara soprattutto ad agire.
-    requests = dict(targets)
+    requests, before = dict(targets), {t: 0 for t in targets}
     for round_number in range(TOP_UP_ROUNDS + 1):
         scenarios = _scenarios(ctx, teacher, tools, requests, context, budget, hints)
         accepted, review, rejected = _examples(ctx, teacher, tools, scenarios, databases, search, context, threshold,
                                                budget)
         have = {t: sum(r["type"] == t for r in accepted) for t in targets}
         missing = {t: targets[t] - have[t] for t in targets if have[t] < targets[t]}
+        # Al primo giro ogni tipo ha la sua occasione; dopo, solo chi è cresciuto.
+        unproductive = {t for t in missing if round_number > 0 and have[t] == before[t]}
+        missing = {t: n for t, n in missing.items() if t not in unproductive}
+        if unproductive:
+            print(f"Nessun esempio valido in più per {sorted(unproductive)}: niente altri giri per questi tipi", flush=True)
         if not missing or round_number == TOP_UP_ROUNDS or _exhausted(teacher, budget):
             break
         made = {t: sum(s["tipo"] == t for s in scenarios) for t in targets}
         requests = {t: made[t] + math.ceil(n * TOP_UP_FACTOR) for t, n in missing.items()}
+        before = have
         print(f"Giro {round_number + 2}: altre richieste per i tipi sotto quota {missing}", flush=True)
     cost = teacher.usage.cost_eur(teacher.option)
     print(f"Esempi: {len(accepted)} accettati, {len(review)} da rivedere (sotto {threshold}), {len(rejected)} scartati "
@@ -262,6 +272,14 @@ def _split(records: list[dict]) -> tuple[list[dict], list[dict]]:
     if not evaluation and len(train) > 10:
         evaluation, train = train[-max(1, len(train) // 10):], train[: -max(1, len(train) // 10)]
     return train, evaluation
+
+
+def phase_budget(pipeline_budget: float | None, config: dict) -> float | None:
+    """La spesa massima del teacher per la fase: teacher_budget_eur, ma mai
+    oltre il budget della pipeline."""
+    own = config.get("teacher_budget_eur", DEFAULT_TEACHER_BUDGET_EUR)
+    limits = [float(b) for b in (pipeline_budget, own) if b is not None]
+    return min(limits) if limits else None
 
 
 def _exhausted(teacher, budget) -> bool:

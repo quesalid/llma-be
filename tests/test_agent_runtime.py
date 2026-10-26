@@ -61,10 +61,12 @@ class Smtp:
         self.sent.append(message)
 
 
-def test_the_instruction_says_to_use_tools_for_company_data():
+def test_the_instruction_says_when_to_use_tools_and_when_not():
     from lib.runners.tool_prompt import TOOL_INSTRUCTION
 
     assert "usa sempre gli strumenti" in TOOL_INSTRUCTION and "non rispondere a memoria" in TOOL_INSTRUCTION
+    assert "non usarli quando non servono" in TOOL_INSTRUCTION
+    assert "prima di chiamare qualsiasi strumento" in TOOL_INSTRUCTION
 
 
 def test_the_agent_calls_a_tool_and_answers_with_its_result(at):

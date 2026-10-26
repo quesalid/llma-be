@@ -6,8 +6,9 @@
     il Deployment lo copia nel pacchetto accanto a server.py.
 
     - TOOL_INSTRUCTION: quando usare gli strumenti (sempre per i dati
-      dell'azienda), chiedere i dati mancanti, chiedere conferma prima di
-      scrivere, gestire gli errori.
+      dell'azienda) e quando no (saluti, richieste fuori dall'azienda),
+      chiedere prima i dati mancanti, chiedere conferma prima di scrivere,
+      gestire gli errori.
     - functions(tools): gli strumenti nel formato "function" del chat
       template; la descrizione dice l'effetto delle azioni non di lettura,
       perché il modello sappia quando chiedere conferma.
@@ -20,10 +21,12 @@ import re
 
 TOOL_INSTRUCTION = (
     "Puoi usare gli strumenti elencati. Usane uno quando serve per rispondere o per completare la richiesta, anche più "
-    "volte o in sequenza; se non serve, rispondi direttamente. Per i dati dell'azienda (documenti, clienti, ordini, "
-    "prodotti, procedure) usa sempre gli strumenti: non rispondere a memoria. Se per una chiamata manca un dato che "
-    "solo l'utente può darti, chiediglielo invece di inventarlo. Prima di un'azione che modifica qualcosa o non si può "
-    "annullare, riassumi che cosa farai e chiedi conferma. Se uno strumento restituisce un errore, spiegalo "
+    "volte o in sequenza. Per i dati dell'azienda (documenti, clienti, ordini, prodotti, procedure) usa sempre gli "
+    "strumenti: non rispondere a memoria. Ma non usarli quando non servono: a saluti, ringraziamenti, domande su che "
+    "cosa sai fare o richieste che non riguardano l'azienda rispondi direttamente. Se per completare la richiesta "
+    "manca un dato che solo l'utente può darti, chiediglielo prima di chiamare qualsiasi strumento, invece di "
+    "inventarlo o cercarlo. Prima di un'azione che modifica qualcosa o non si può annullare, riassumi che cosa farai "
+    "e chiedi conferma. Se uno strumento restituisce un errore, spiegalo "
     "all'utente o riprova se ha senso. Se la richiesta va oltre ciò che puoi fare, dillo. Rispondi in modo conciso ma "
     "completo, usando i risultati degli strumenti senza inventare."
 )

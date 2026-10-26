@@ -114,6 +114,7 @@ DEFAULT_PHASE_CONFIG: dict[PipelinePhaseType, dict[str, str | int | float]] = {
     PipelinePhaseType.tool_use: {
         "test_prompts_per_tool": 30,
         "review_confidence_threshold": 0.7,
+        "teacher_budget_eur": 2.5,
     },
     PipelinePhaseType.evaluation: {
         "benchmark_size": 150,
