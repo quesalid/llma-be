@@ -322,6 +322,8 @@ CHOICE_TEXT = {
 
 
 TOOL_MAX_NEW_TOKENS = 512
+# La scelta combinata esclude un adapter che peggiora così tanto su documenti o strumenti.
+MAX_COMPONENT_LOSS = 0.05
 TOOL_SYSTEMS = ("base", "previous", "adapter")
 
 
@@ -428,7 +430,11 @@ def combined_choice(doc_gain: dict | None, tool_scores: dict | None) -> dict | N
     """La scelta tra modello base, adapter precedente e adapter: con i soli
     documenti è adapter_gain; con gli strumenti ogni sistema ha la media delle
     componenti disponibili (accuratezza sui documenti, compito completato con
-    gli strumenti) e si sceglie il migliore, a pari merito il più semplice."""
+    gli strumenti) e si sceglie il migliore, a pari merito il più semplice.
+    Un adapter che perde più di MAX_COMPONENT_LOSS rispetto al modello base
+    su una delle due componenti è escluso anche se la media lo favorisce:
+    un agente non deve peggiorare sui documenti per migliorare con gli
+    strumenti, né viceversa."""
     if not tool_scores or len(tool_scores) < 2:
         return doc_gain
     doc = {} if doc_gain is None else {"base": doc_gain["baseRag"], "adapter": doc_gain["adapter"],
@@ -438,10 +444,20 @@ def combined_choice(doc_gain: dict | None, tool_scores: dict | None) -> dict | N
         parts = [part[name] for part in (doc, tool_scores) if name in part]
         if parts:
             scores[name] = sum(parts) / len(parts)
-    choice = max(scores, key=lambda n: scores[n])  # nell'ordine di TOOL_SYSTEMS: a pari merito il più semplice
     labels = {"base": "modello base", "previous": "adapter precedente", "adapter": "adapter"}
+    excluded = {}
+    for name in scores:
+        losses = [(label, part["base"] - part[name]) for label, part in (("documenti", doc), ("strumenti", tool_scores))
+                  if name != "base" and name in part and "base" in part]
+        worst = max(losses, key=lambda loss: loss[1], default=None)
+        if worst and worst[1] > MAX_COMPONENT_LOSS:
+            excluded[name] = f"{labels[name]} escluso: {worst[1] * 100:.0f} punti in meno sui {worst[0]}"
+    allowed = [n for n in scores if n not in excluded]
+    choice = max(allowed, key=lambda n: scores[n])  # nell'ordine di TOOL_SYSTEMS: a pari merito il più semplice
     summary = ", ".join(f"{labels[n]} {scores[n]:.0%}" for n in scores) + " (media di documenti e strumenti)" \
         if doc else ", ".join(f"{labels[n]} {scores[n]:.0%}" for n in scores) + " (compiti completati con gli strumenti)"
+    if excluded:
+        summary += "; " + "; ".join(excluded.values())
     best_other = max((v for n, v in scores.items() if n != "adapter"), default=0.0)
     keep = choice == "adapter"
     return {

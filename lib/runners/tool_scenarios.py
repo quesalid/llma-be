@@ -27,7 +27,7 @@ import random
 from dataclasses import dataclass, field
 
 from lib.runners.judge import parse_verdict
-from lib.runners.tool_prompt import TOOL_INSTRUCTION, system_message
+from lib.runners.tool_prompt import TOOL_INSTRUCTION, asks_user, system_message
 from lib.tools.sim.environment import Environment
 
 MAX_STEPS = 8
@@ -50,13 +50,17 @@ SCENARIO_TYPES = {
                      "Usa lo strumento adatto con argomenti corretti, poi rispondi con i dati ottenuti.", 3),
     "catena": ("richiede due o più chiamate in sequenza, anche a strumenti diversi, dove la seconda usa il risultato "
                "della prima", "Fai le chiamate necessarie in ordine, usando i risultati delle precedenti.", 2),
-    "nessuno_strumento": ("un saluto, un ringraziamento, una domanda su che cosa sa fare l'assistente o una domanda "
-                          "generale che non riguarda i dati dell'azienda (es. \"Ciao, cosa puoi fare per me?\", "
-                          "\"Grazie, mi hai aiutato molto\"): NON una richiesta di dati né di azioni",
+    "nessuno_strumento": ("un messaggio che non chiede nessuna informazione: solo un saluto, un ringraziamento, un "
+                          "commento o una domanda su che cosa sa fare l'assistente (es. \"Ciao, cosa puoi fare per "
+                          "me?\", \"Grazie, mi hai aiutato molto\", \"Buona giornata!\"). NON chiedere dove "
+                          "trovare documenti, moduli, procedure, regole o dati dell'azienda: quelle richieste usano "
+                          "gli strumenti",
                           "Non servono strumenti: rispondi direttamente.", 1),
-    "argomento_mancante": ("richiede uno strumento ma manca un dato indispensabile che solo l'utente conosce e che non "
-                           "si ricava dagli strumenti (es. il periodo che gli interessa, a chi scrivere, il testo da "
-                           "mandare)",
+    "argomento_mancante": ("chiede di fare un'azione o di consultare un dato con uno strumento, ma senza un dato "
+                           "indispensabile che solo l'utente conosce e che non si ricava dagli strumenti (es. "
+                           "\"Manda un'e-mail al fornitore per il ritardo\" senza dire quale fornitore né il suo "
+                           "indirizzo; \"Com'è messo il mio ordine?\" senza il numero d'ordine). NON una domanda a "
+                           "cui i documenti o il database rispondono da soli",
                            "Prima di qualsiasi chiamata, chiedi all'utente il dato mancante; quando lo dà, procedi.", 1),
     "errore_strumento": ("richiede chiaramente uno degli strumenti (non calcolo né ricerca nei documenti), con tutti i "
                          "dati necessari",
@@ -189,8 +193,9 @@ def run_scenario(teacher, env: Environment, scenario: dict, context: str = "") -
             trajectory.problems.append("il teacher non ha né chiamato strumenti né risposto")
             break
         trajectory.messages.append({"role": "assistant", "content": answer})
-        # L'utente risponde se l'assistente gli ha chiesto qualcosa (un dato, una conferma).
-        if follow_up and (scenario["tipo"] in FOLLOW_UP_TYPES or answer.rstrip().endswith("?")):
+        # L'utente risponde solo se l'assistente gli ha chiesto qualcosa (un dato, una conferma): se ha già
+        # risposto, un seguito farebbe ripartire la conversazione (come in valutazione, tool_eval.run_agent).
+        if follow_up and asks_user(answer):
             trajectory.messages.append({"role": "user", "content": follow_up})
             follow_up = None
             continue
@@ -265,11 +270,27 @@ def judge_trajectory(teacher, trajectory: Trajectory, tools: list[dict], context
     return score, str(verdict.get("motivo") or "")
 
 
-def reclassify(trajectory: Trajectory) -> None:
-    """Una catena risolta con una sola chiamata (es. una query con JOIN) è un
-    buon esempio di una chiamata: si tiene con quel tipo."""
-    if trajectory.type == "catena" and len(trajectory.calls) == 1:
+# Tipi per cui una richiesta che si rivela una domanda sui dati, risolta con sole letture, resta un buon esempio.
+DATA_QUESTION_TYPES = {"nessuno_strumento", "argomento_mancante"}
+
+
+def reclassify(trajectory: Trajectory, tools: list[dict] | None = None) -> None:
+    """Esempi buoni con il tipo sbagliato si tengono con il tipo giusto:
+    - una catena risolta con una sola chiamata (es. una query con JOIN) è
+      una chiamata;
+    - una richiesta scritta come "nessuno strumento" o "argomento mancante"
+      che in realtà chiede dati dell'azienda (es. "Dove trovo il modulo
+      trasferte?"), risolta con sole letture senza chiedere nulla
+      all'utente, è una chiamata (o una catena): cercare era giusto."""
+    calls = trajectory.calls
+    if trajectory.type == "catena" and len(calls) == 1:
         trajectory.type = "una_chiamata"
+        return
+    effects = {t["name"]: t.get("effect", "read") for t in tools or []}
+    reads_only = calls and all(c.ok and effects.get(c.tool, "read") == "read" for c in calls)
+    asked_user = any(m["role"] == "user" for m in trajectory.messages[1:])
+    if trajectory.type in DATA_QUESTION_TYPES and reads_only and not asked_user:
+        trajectory.type = "catena" if len(calls) > 1 else "una_chiamata"
 
 
 def _text(value) -> str:

@@ -98,6 +98,28 @@ def test_type_checks_reject_wrong_behaviour():
     assert ts.check_trajectory(invented, [CALC])[0].startswith("chiamate non valide: calcolatrice")
 
 
+def test_a_data_question_written_as_another_type_is_kept_as_a_tool_call():
+    def solved(kind, decisions, tools):
+        trajectory = ts.run_scenario(ScriptedTeacher(decisions), Environment(tools), {"tipo": kind, "richiesta": "x"})
+        ts.reclassify(trajectory, tools)
+        return trajectory.type
+
+    two = [{"chiamate": [{"strumento": "calcolo", "argomenti": {"espressione": "2+2"}}]},
+           {"chiamate": [{"strumento": "calcolo", "argomenti": {"espressione": "4*3"}}]}, {"risposta": "Fa 12."}]
+    email = {"a": ["laura@nordica.it"], "oggetto": "Ordine", "testo": "Ok."}
+
+    assert solved("nessuno_strumento", two[1:], [CALC]) == "una_chiamata"
+    assert solved("argomento_mancante", two, [CALC]) == "catena"
+    # Un'azione di scrittura non è una domanda sui dati: resta del suo tipo (e i controlli la scartano).
+    assert solved("nessuno_strumento", [{"chiamate": [{"strumento": "invia_email", "argomenti": email}]},
+                                        {"risposta": "Inviata."}], [MAIL]) == "nessuno_strumento"
+    # Chi chiede il dato mancante all'utente fa la cosa giusta: resta argomento mancante.
+    asked = ts.run_scenario(ScriptedTeacher([{"risposta": "Quale ordine?"}, *two[1:]]), Environment([CALC]),
+                            {"tipo": "argomento_mancante", "richiesta": "x", "seguito": "Il 42"})
+    ts.reclassify(asked, [CALC])
+    assert asked.type == "argomento_mancante" and ts.check_trajectory(asked, [CALC]) == []
+
+
 def test_judge_score_is_bounded():
     trajectory = ts.Trajectory("una_chiamata", "x", [{"role": "user", "content": "x"}, {"role": "assistant", "content": "y"}])
 
@@ -144,10 +166,11 @@ def test_tool_use_runner_generates_checks_and_trains(tmp_path, monkeypatch):
 
     examples = [json.loads(l) for l in (tmp_path / "esempi.jsonl").read_text(encoding="utf-8").splitlines()]
     accepted = [e for e in examples if not e["problems"]]
-    # Le catene con una sola chiamata diventano "una chiamata"; fuori ambito con una lettura va bene; nessuno
-    # strumento e argomento mancante (il teacher finto chiama sempre calcolo) si scartano.
+    # Le catene con una sola chiamata diventano "una chiamata", e così nessuno strumento e argomento mancante
+    # risolti con una lettura senza chiedere nulla (il teacher finto chiama sempre calcolo); fuori ambito con
+    # una lettura va bene.
     assert {e["type"] for e in accepted} == {"una_chiamata", "fuori_ambito"} and len(accepted) >= 10
-    assert {e["type"] for e in examples} == {"una_chiamata", "nessuno_strumento", "fuori_ambito", "argomento_mancante"}
+    assert {e["type"] for e in examples} == {"una_chiamata", "fuori_ambito"}
     # I tipi rimasti sotto quota ricevono altre richieste; uno che in un giro non dà nessun esempio valido
     # (nessuno strumento: il teacher finto chiama sempre calcolo) non ne riceve altre.
     scenarios = [json.loads(l) for l in (tmp_path / "scenari.jsonl").read_text(encoding="utf-8").splitlines()]

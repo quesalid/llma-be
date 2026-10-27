@@ -75,7 +75,7 @@ def tool_benchmark(teacher, tools: list[dict], make_env, per_tool: int, context:
     for scenario_type, count in plan_counts(tools, per_tool * len(tools), seed).items():
         for scenario in generate_requests(teacher, tools, scenario_type, count, context, list(avoid or []), hints):
             reference = run_scenario(teacher, make_env(scenario), scenario, context)
-            reclassify(reference)
+            reclassify(reference, tools)
             if check_trajectory(reference, tools):
                 continue
             benchmark.append({**scenario, "tipo": reference.type,

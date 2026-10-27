@@ -240,7 +240,7 @@ def _examples(ctx, teacher, tools, scenarios, databases, search, context, thresh
             env = Environment(tools, teacher=teacher, search=search, databases=databases, context=context,
                               forced_errors=1 if scenario["tipo"] == "errore_strumento" else 0, seed=number)
             trajectory: Trajectory = run_scenario(teacher, env, scenario, context)
-            reclassify(trajectory)
+            reclassify(trajectory, tools)
             trajectory.problems = check_trajectory(trajectory, tools)
             if not trajectory.problems:
                 trajectory.score, trajectory.reason = judge_trajectory(teacher, trajectory, tools, context)

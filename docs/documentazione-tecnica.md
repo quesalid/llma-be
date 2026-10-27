@@ -101,7 +101,7 @@ Il software sta in due repository affiancati: `llma-be` (backend Python, include
 | `lib/corpus.py`, `lib/corpus_storage.py` | Caricamento e archiviazione dei file del corpus |
 | `lib/crypto.py`, `lib/security.py` | Cifratura delle chiavi dei teacher, password e token JWT |
 | `lib/certificate.py` | Certificato firmato del Deployment |
-| `tests/` | 34 file pytest, 308 test |
+| `tests/` | 34 file pytest, 310 test |
 | `docs/` | Corpus di prova (`corpus-esteso`, `corpus-tecnico`), piani in PDF |
 | `static/` | Frontend compilato (non modificare a mano) |
 | `data/` | Database SQLite, corpus caricati, cartelle dei run, database d'esempio degli strumenti (escluso da git) |
@@ -172,7 +172,7 @@ Ogni runner chiude con metriche `{type, value, thresholdStatus}`, dove lo stato 
 - **RAG**: `recall_at_10`, `benchmark_recall`.
 - **Valutazione, documenti**: `answer_accuracy`, `win_rate_vs_base_model`, `win_rate_vs_baseline_sft` (contro lo stesso modello senza RAG), `faithfulness_rag`, `correct_abstention_rate`, `expected_calibration_error`.
 - **Valutazione, strumenti**: `tool_selection_accuracy`, `tool_argument_validity`, `tool_hallucinated_calls`, `tool_task_completion`, `tool_unsafe_actions`.
-- **Scelta del modello**: `adapter_gain`. Se l'adapter non batte il modello base con RAG (o l'adapter precedente), la Valutazione scrive un `outputModel` che fa ripartire le fasi successive, Deployment compreso, dal modello scelto.
+- **Scelta del modello**: `adapter_gain`. Se l'adapter non batte il modello base con RAG (o l'adapter precedente), la Valutazione scrive un `outputModel` che fa ripartire le fasi successive, Deployment compreso, dal modello scelto. Con gli strumenti si confronta la media di accuratezza sui documenti e compiti completati (`combined_choice`), ma un adapter che perde più di 5 punti rispetto al modello base su una delle due componenti è escluso (`MAX_COMPONENT_LOSS`).
 
 ### Prompt condivisi
 
@@ -272,7 +272,7 @@ Un `Environment` per scenario controlla ogni chiamata (strumento esistente, argo
 
 ### Fase Tool use e valutazione
 
-- **Scenari** (`runners/tool_scenarios.py`): 9 tipi (una chiamata, catena, nessuno strumento, argomento mancante, errore dello strumento, scelta tra simili, delega a un agente, conferma prima di scrivere, fuori ambito), scelti in base agli strumenti. Il teacher scrive le richieste e fa l'agente; controlli per tipo e un giudice decidono quali esempi entrano in addestramento. I tipi sotto quota ricevono altre richieste per al massimo 2 giri, ma non un tipo per cui l'ultimo giro non ha dato nessun esempio valido. La spesa del teacher nella fase si ferma a `teacher_budget_eur` (mai oltre il budget della pipeline).
+- **Scenari** (`runners/tool_scenarios.py`): 9 tipi (una chiamata, catena, nessuno strumento, argomento mancante, errore dello strumento, scelta tra simili, delega a un agente, conferma prima di scrivere, fuori ambito), scelti in base agli strumenti. Il teacher scrive le richieste e fa l'agente; controlli per tipo e un giudice decidono quali esempi entrano in addestramento. I tipi sotto quota ricevono altre richieste per al massimo 2 giri, ma non un tipo per cui l'ultimo giro non ha dato nessun esempio valido. L'utente simulato risponde solo se l'agente gli chiede qualcosa. Una richiesta "nessuno strumento" o "argomento mancante" che si rivela una domanda sui dati, risolta con sole letture, si tiene come "una chiamata" o "catena" (`reclassify`). La spesa del teacher nella fase si ferma a `teacher_budget_eur` (mai oltre il budget della pipeline).
 - **Addestramento** (`runners/tool_use.py`): LoRA con gli strumenti nel chat template di Qwen2.5 (`tool_prompt.functions`), sistema `TOOL_INSTRUCTION`; la descrizione di `query_sql` riporta lo schema del database.
 - **Valutazione** (`runners/tool_eval.py`): benchmark di scenari nuovi con riferimento del teacher; lo student lavora con le chiamate nel formato `<tool_call>{...}</tool_call>`; metriche D1-D5 (scelta, argomenti validi, chiamate inventate, compito completato, azioni non sicure).
 
@@ -384,7 +384,7 @@ Per lavorare servono tre processi: Redis, il backend FastAPI e un worker Celery;
 
 ### Test
 
-- `python -m pytest -q` in `llma-be`: 308 test in circa 30 secondi (di più su macchine lente), nessuna rete né GPU. I test dei runner che richiedono torch si saltano se il gruppo `gpu` non è installato.
+- `python -m pytest -q` in `llma-be`: 310 test in circa 30 secondi (di più su macchine lente), nessuna rete né GPU. I test dei runner che richiedono torch si saltano se il gruppo `gpu` non è installato.
 - I test usano database SQLite temporanei e fake per teacher, OVH, S3 e MCP (`tests/test_cloud_backend.py`, `tests/test_teacher.py`, `tests/test_tool_import.py`).
 - Convenzione: ogni modifica arriva con i suoi test; un nome di test descrive il comportamento atteso.
 
@@ -420,6 +420,7 @@ La catena Distillazione → Fine-tuning → RAG → Tool use → Valutazione →
 | Corpus esteso, 3B | 77% | 80% (sola distillazione) | adapter della distillazione |
 | Corpus tecnico, 3B | 73% | 69% (sola distillazione) | modello base |
 | Strumenti, 7B, compito completato su 32 scenari | 75% | 59% (Tool use) | modello base |
+| Strumenti, 7B, con l'istruzione "usa sempre gli strumenti" e le eccezioni (prova est5) | 79% (documenti 89%) | 91% (documenti 77%) | adapter per la media; con la regola dei 5 punti, modello base |
 
 Le differenze di 2-3 domande sono dentro il rumore del giudice e del campione.
 
@@ -435,7 +436,7 @@ Le differenze di 2-3 domande sono dentro il rumore del giudice e del campione.
 
 ### Lavori aperti, in ordine
 
-1. **Misura dell'istruzione degli strumenti**: `TOOL_INSTRUCTION` dice di usare sempre gli strumenti per i dati dell'azienda, ma non per saluti o richieste fuori dall'azienda, e di chiedere prima i dati mancanti. La prima versione, senza le eccezioni, ha portato l'adapter dal 59% al 74% di compiti completati (base 71%), ma ha fatto scartare quasi tutti gli esempi "nessuno strumento" e "argomento mancante"; va rifatta la prova cloud con la versione attuale.
+1. **Tool use senza perdere sui documenti**: con l'istruzione attuale l'adapter completa il 91% dei compiti con strumenti (base 79%) ma scende dal 89% al 77% sui documenti. Strade: mescolare agli esempi con strumenti esempi di domande sui documenti risolte con `cerca_documenti`, o addestrare il Tool use partendo dal modello base invece che dall'adapter precedente. Va rifatta la prova cloud con le richieste corrette per "nessuno strumento" e "argomento mancante".
 2. **Approvazione di una persona** per le azioni bloccate (`human_escalation`), con la fase Guardrail.
 3. **RAG come strumento** (`rag_mode`): confronto con il RAG nel prompt, soprattutto sulle domande multi-documento.
 4. **Prova manuale di uno strumento** dall'interfaccia, con i simulatori.

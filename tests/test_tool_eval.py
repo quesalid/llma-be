@@ -89,13 +89,25 @@ def test_benchmark_keeps_only_scenarios_with_a_valid_reference():
 def test_the_choice_combines_documents_and_tools():
     from lib.runners.evaluate import combined_choice
 
-    doc = {"adapter": 0.70, "baseRag": 0.80, "previousRag": None, "choice": "base"}
+    doc = {"adapter": 0.78, "baseRag": 0.80, "previousRag": None, "choice": "base"}
     tools_only = combined_choice(None, {"base": 0.30, "adapter": 0.85})
     both = combined_choice(doc, {"base": 0.30, "adapter": 0.85})
     tie = combined_choice(None, {"base": 0.5, "adapter": 0.5})
 
     assert tools_only["choice"] == "adapter" and "compiti completati" in tools_only["summary"]
-    # Documenti: base 0.80 > adapter 0.70; strumenti: adapter molto meglio. Media: adapter 0.775, base 0.55.
+    # Documenti: base 0.80, adapter 0.78 (entro 5 punti); strumenti: adapter molto meglio. Media: 0.815 contro 0.55.
     assert both["choice"] == "adapter" and both["combined"]["base"] == pytest.approx(0.55)
     assert tie["choice"] == "base" and tie["metric"]["thresholdStatus"] == "below"
+
+
+def test_an_adapter_that_loses_much_on_one_side_is_not_kept():
+    from lib.runners.evaluate import combined_choice
+
+    # Simile alla prova cloud est5: strumenti 79% -> 93%, documenti 90% -> 78%; la media favorirebbe l'adapter.
+    doc = {"adapter": 0.78, "baseRag": 0.90, "previousRag": None, "choice": "base"}
+    result = combined_choice(doc, {"base": 0.79, "adapter": 0.93})
+
+    assert result["combined"]["adapter"] > result["combined"]["base"]
+    assert result["choice"] == "base" and not result["keepAdapter"]
+    assert "adapter escluso: 12 punti in meno sui documenti" in result["summary"]
     assert combined_choice(doc, None) is doc and combined_choice(doc, {"base": 0.4}) is doc
