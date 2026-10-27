@@ -143,6 +143,18 @@ async def delete_sample(db: AsyncSession, user: User, tool_id: str) -> dict:
     return await _with_status(db, tool)
 
 
+async def try_tool(db: AsyncSession, user: User, tool_id: str, arguments: dict) -> dict:
+    """Prova manuale (lib.tools.trial): letture vere, scritture solo mostrate.
+    Le chiamate esterne girano in un thread, fuori dall'event loop."""
+    import asyncio
+
+    from lib.tools import trial
+
+    tool = await _owned_tool(db, user, tool_id)
+    return await asyncio.to_thread(trial.try_tool, spec_of(tool).model_dump(), arguments,
+                                   samples.sample_path(tool.id, tool.sample))
+
+
 async def pipeline_tools(db: AsyncSession, user: User, pipeline_id: str) -> list[dict]:
     await _owned_pipeline(db, user, pipeline_id)
     result = await db.execute(

@@ -6,7 +6,9 @@
     Come lexical.py, il modulo sta accanto a server.py e non importa nulla da
     lib/: usa i moduli copiati dal Deployment (tool_prompt.py, calculator.py,
     sql_guard.py). Non usa torch: il modello entra come funzione generate,
-    così il ciclo si prova senza GPU.
+    così il ciclo si prova senza GPU. Lo importa anche il backend, per la
+    prova manuale degli strumenti (lib.tools.trial): lì gli stessi moduli
+    arrivano da lib/.
 
     - Esecutori (Runtime): calcolo, cerca_documenti (sull'indice RAG del
       pacchetto), query_sql (database vero, URL SQLAlchemy nella variabile
@@ -45,9 +47,14 @@ from urllib.parse import parse_qs, quote, unquote, urlparse
 import httpx
 from jsonschema import Draft202012Validator
 
-from calculator import CalculationError, calculate
-from sql_guard import DIALECTS, SqlError, check_read_query
-from tool_prompt import asks_user, functions, parse_tool_calls, system_message
+try:  # nel pacchetto: i moduli copiati accanto a server.py
+    from calculator import CalculationError, calculate
+    from sql_guard import DIALECTS, SqlError, check_read_query
+    from tool_prompt import asks_user, functions, parse_tool_calls, system_message
+except ImportError:  # nel backend (lib.tools.trial)
+    from lib.runners.tool_prompt import asks_user, functions, parse_tool_calls, system_message
+    from lib.tools.sim.calculator import CalculationError, calculate
+    from lib.tools.sql_guard import DIALECTS, SqlError, check_read_query
 
 MAX_STEPS = 8
 REQUEST_SECONDS = float(os.environ.get("LLMA_AGENT_REQUEST_SECONDS", "120"))
@@ -296,18 +303,8 @@ class Runtime:
 
     def _api_call(self, tool: dict, arguments: dict):
         executor = tool["executor"]
-        url, query, headers, body = executor["url"], {}, self._auth(executor), None
-        for name, value in arguments.items():
-            where = (executor.get("parameterLocations") or {}).get(name, "query")
-            if where == "path":
-                url = url.replace("{" + name + "}", quote(str(value), safe=""))
-            elif where == "header":
-                headers[name] = str(value)
-            elif where == "body":
-                body = value
-            else:
-                query[name] = value
-        response = self.http.request(executor.get("method", "GET"), url, params=query, headers=headers, json=body)
+        method, url, query, headers, body = api_request(executor, arguments)
+        response = self.http.request(method, url, params=query, headers={**headers, **self._auth(executor)}, json=body)
         if response.status_code >= 400:
             raise ToolError(f"Il servizio ha risposto HTTP {response.status_code}: {str(_body(response))[:300]}")
         return _body(response)
@@ -337,6 +334,24 @@ class Runtime:
     def _auth(self, executor: dict) -> dict:
         auth = executor.get("auth") or {}
         return {"Authorization": f"Bearer {self._secret(auth['env'])}"} if auth.get("env") else {}
+
+
+def api_request(executor: dict, arguments: dict) -> tuple[str, str, dict, dict, object]:
+    """(metodo, url, query, header, corpo) di una chiamata a un'API
+    (OpenAPI o modulo): gli argomenti vanno dove dice parameterLocations.
+    Senza l'autenticazione, che aggiunge chi la esegue."""
+    url, query, headers, body = executor["url"], {}, {}, None
+    for name, value in arguments.items():
+        where = (executor.get("parameterLocations") or {}).get(name, "query")
+        if where == "path":
+            url = url.replace("{" + name + "}", quote(str(value), safe=""))
+        elif where == "header":
+            headers[name] = str(value)
+        elif where == "body":
+            body = value
+        else:
+            query[name] = value
+    return executor.get("method", "GET"), url, query, headers, body
 
 
 class _McpSession:

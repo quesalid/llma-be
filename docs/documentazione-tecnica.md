@@ -101,7 +101,7 @@ Il software sta in due repository affiancati: `llma-be` (backend Python, include
 | `lib/corpus.py`, `lib/corpus_storage.py` | Caricamento e archiviazione dei file del corpus |
 | `lib/crypto.py`, `lib/security.py` | Cifratura delle chiavi dei teacher, password e token JWT |
 | `lib/certificate.py` | Certificato firmato del Deployment |
-| `tests/` | 34 file pytest, 312 test |
+| `tests/` | 35 file pytest, 316 test |
 | `docs/` | Corpus di prova (`corpus-esteso`, `corpus-tecnico`), piani in PDF |
 | `static/` | Frontend compilato (non modificare a mano) |
 | `data/` | Database SQLite, corpus caricati, cartelle dei run, database d'esempio degli strumenti (escluso da git) |
@@ -257,6 +257,10 @@ Gli strumenti sono descritti tutti in un formato unico, `ToolSpec` (`lib/tools/s
 - **Altri agenti** (`lib/tools/agents.py`): l'agente pubblicato di una pipeline (Deployment concluso corrente) diventa `chiedi_<agente>`. Agenti di altri utenti richiedono una richiesta di accesso approvata dal proprietario, valida per una versione e revocabile; le deleghe tra pipeline non possono formare cicli né superare 2 passaggi.
 - **Registro** (`lib/tools/registry.py`): strumenti per utente (versionati) e strumenti scelti per pipeline; `pipeline_tool_specs` li passa ai runner. Database d'esempio di `query_sql` in `lib/tools/samples.py` (`data/tools/<id>/`).
 
+### Prova manuale (`lib/tools/trial.py`)
+
+Dalla pagina Strumenti ogni strumento si prova con argomenti scritti dall'utente (`POST /api/tools/{id}/try`). Le letture vanno davvero al servizio, con gli stessi esecutori del pacchetto (`agent_tools.py`) e le credenziali nelle variabili d'ambiente del server; `query_sql` interroga solo il database d'esempio caricato. Le azioni di scrittura e irreversibili non partono: si mostra la richiesta che verrebbe inviata, con le credenziali solo come nome della variabile. `cerca_documenti` non si prova qui perché usa l'indice di una pipeline.
+
 ### Simulatori (`lib/tools/sim/`)
 
 Un `Environment` per scenario controlla ogni chiamata (strumento esistente, argomenti validi), può iniettare errori del servizio e poi esegue:
@@ -296,7 +300,7 @@ Il backend espone 50 endpoint REST sotto `/api`, tutti definiti in `main.py`; il
 | Analisi preliminare | `GET .../student-trial`, `POST .../student-trial/prepare`, `/choose` (indice di fase -1 negli endpoint delle fasi) |
 | Popolazione | `GET .../population/class`, `POST .../population/start`, `/skip`, `POST`/`DELETE .../population/class/members/{member}` |
 | Deployment | `POST .../deployment/export`, `GET .../deployment/certificate` |
-| Strumenti | `GET /api/tools/catalog`, `GET`/`POST /api/tools`, `POST /api/tools/catalog/{id}`, `POST /api/tools/bulk`, `POST /api/tools/openapi/preview`, `POST /api/tools/mcp/preview`, `PUT`/`DELETE /api/tools/{id}`, `POST`/`DELETE /api/tools/{id}/sample` |
+| Strumenti | `GET /api/tools/catalog`, `GET`/`POST /api/tools`, `POST /api/tools/catalog/{id}`, `POST /api/tools/bulk`, `POST /api/tools/openapi/preview`, `POST /api/tools/mcp/preview`, `PUT`/`DELETE /api/tools/{id}`, `POST`/`DELETE /api/tools/{id}/sample`, `POST /api/tools/{id}/try` (prova manuale) |
 | Strumenti della pipeline | `GET`/`PUT /api/pipelines/{id}/tools` |
 | Altri agenti | `GET /api/agents`, `POST /api/agents/{id}/access`, `GET /api/agents/access-requests`, `POST /api/agents/access-requests/{id}/{approve\|reject\|revoke\|cancel}`, `POST /api/tools/agent/{id}` |
 
@@ -384,7 +388,7 @@ Per lavorare servono tre processi: Redis, il backend FastAPI e un worker Celery;
 
 ### Test
 
-- `python -m pytest -q` in `llma-be`: 312 test in circa 30 secondi (di più su macchine lente), nessuna rete né GPU. I test dei runner che richiedono torch si saltano se il gruppo `gpu` non è installato.
+- `python -m pytest -q` in `llma-be`: 316 test in circa 30 secondi (di più su macchine lente), nessuna rete né GPU. I test dei runner che richiedono torch si saltano se il gruppo `gpu` non è installato.
 - I test usano database SQLite temporanei e fake per teacher, OVH, S3 e MCP (`tests/test_cloud_backend.py`, `tests/test_teacher.py`, `tests/test_tool_import.py`).
 - Convenzione: ogni modifica arriva con i suoi test; un nome di test descrive il comportamento atteso.
 
@@ -440,7 +444,6 @@ Le differenze di 2-3 domande sono dentro il rumore del giudice e del campione.
 1. **Tool use senza perdere sui documenti**: con l'istruzione attuale l'adapter completa il 91% dei compiti con strumenti (base 79%) ma scende dal 89% al 77% sui documenti. Con il ripasso dei casi del corpus l'adapter non perde più sui documenti (88% contro 90% del base), ma con 38 esempi di strumenti non guadagna sugli strumenti (84% come il base). Il benchmark degli strumenti ora resta fisso tra una prova e l'altra (prima si rigenerava e il base oscillava tra 71% e 84%); prossimo passo: più esempi (`teacher_budget_eur` 4–5 €), misurati sullo stesso benchmark. Gli scenari "argomento mancante" restano difficili da ottenere dal teacher.
 2. **Approvazione di una persona** per le azioni bloccate (`human_escalation`), con la fase Guardrail.
 3. **RAG come strumento** (`rag_mode`): confronto con il RAG nel prompt, soprattutto sulle domande multi-documento.
-4. **Prova manuale di uno strumento** dall'interfaccia, con i simulatori.
-5. **Fasi Guardrail e DPO**: runner reali.
+4. **Fasi Guardrail e DPO**: runner reali.
 
 I piani di dettaglio sono in `docs/piano-qualita-agente.pdf` e `docs/piano-agente-strumenti.pdf`.

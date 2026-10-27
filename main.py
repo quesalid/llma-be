@@ -925,6 +925,23 @@ async def api_upload_tool_sample(
         raise _tool_error(exc)
 
 
+class ToolTryRequest(BaseModel):
+    arguments: dict = {}
+
+
+@app.post("/api/tools/{tool_id}/try")
+async def api_try_tool(
+    tool_id: str, payload: ToolTryRequest, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)
+):
+    """Prova manuale di uno strumento: le letture vanno davvero al servizio
+    (query_sql solo sul database d'esempio), le scritture non partono e si
+    mostra la richiesta che verrebbe inviata."""
+    try:
+        return await tool_registry.try_tool(db, user, tool_id, payload.arguments)
+    except TOOL_ERRORS as exc:
+        raise _tool_error(exc)
+
+
 @app.delete("/api/tools/{tool_id}/sample")
 async def api_delete_tool_sample(tool_id: str, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     try:
