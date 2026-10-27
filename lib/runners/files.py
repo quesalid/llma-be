@@ -71,4 +71,5 @@ def spec_from_dict(data: dict) -> RunSpec:
         teacher=data.get("teacher"),
         task_profile=data.get("task_profile"),
         tools=data.get("tools"),
+        tool_benchmark=data.get("tool_benchmark"),
     )

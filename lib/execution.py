@@ -60,6 +60,7 @@ def advance_job(
             if status.state == RunState.completed:
                 outputs = backend.collect_outputs(job, plugin.build_spec(job, phase, pipeline, input_model, input_index, tools))
                 plugin.finalize(job, phase, outputs)
+                keep_tool_benchmark(phase, pipeline)
                 job.status = JobStatus.completed
             elif status.state == RunState.failed:
                 _mark_errored(
@@ -106,3 +107,14 @@ def _mark_errored(job: Job, phase: PipelinePhase, code: JobErrorCode, message: s
     job.errorCode = code
     job.errorMessage = message
     phase.status = PipelinePhaseStatus.errored
+
+
+def keep_tool_benchmark(phase: PipelinePhase, pipeline: Pipeline) -> None:
+    """Un benchmark degli strumenti appena generato dalla Valutazione passa
+    dal report della fase alla pipeline (Pipeline.toolBenchmark): le
+    valutazioni successive lo riusano invece di rigenerarlo."""
+    tools = (phase.report or {}).get("tools") or {}
+    if not tools.get("newBenchmark"):
+        return
+    pipeline.toolBenchmark = tools["newBenchmark"]
+    phase.report = {**phase.report, "tools": {k: v for k, v in tools.items() if k != "newBenchmark"}}

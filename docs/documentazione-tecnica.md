@@ -101,7 +101,7 @@ Il software sta in due repository affiancati: `llma-be` (backend Python, include
 | `lib/corpus.py`, `lib/corpus_storage.py` | Caricamento e archiviazione dei file del corpus |
 | `lib/crypto.py`, `lib/security.py` | Cifratura delle chiavi dei teacher, password e token JWT |
 | `lib/certificate.py` | Certificato firmato del Deployment |
-| `tests/` | 34 file pytest, 310 test |
+| `tests/` | 34 file pytest, 312 test |
 | `docs/` | Corpus di prova (`corpus-esteso`, `corpus-tecnico`), piani in PDF |
 | `static/` | Frontend compilato (non modificare a mano) |
 | `data/` | Database SQLite, corpus caricati, cartelle dei run, database d'esempio degli strumenti (escluso da git) |
@@ -130,7 +130,7 @@ Un solo database SQLite (`data/app.db`), definito in `lib/models.py` con SQLAlch
 | Tabella | Contenuto | Collegamenti |
 | --- | --- | --- |
 | `users` | Utenti, password (bcrypt), ruoli `isAdmin`/`isReviewer`, `tokenVersion` per invalidare i JWT; `ownedPipelines` e `reviewedPipelines` sono liste JSON di id | — |
-| `pipelines` | Nome, descrizione, criticità, student (`agentModel` + snapshot `agentModelInfo`), teacher, budget, chiave del teacher cifrata, `taskProfile` (JSON) | `modelClass` → `model_classes` |
+| `pipelines` | Nome, descrizione, criticità, student (`agentModel` + snapshot `agentModelInfo`), teacher, budget, chiave del teacher cifrata, `taskProfile` (JSON), `toolBenchmark` (benchmark degli strumenti, JSON) | `modelClass` → `model_classes` |
 | `pipeline_phases` | Le 9 fasi (indice 0-8) più l'analisi preliminare (indice -1): stato, `phaseConfig`, `metrics`, `report`, `outputModel` (adapter prodotto), `outputIndex` (indice RAG), artefatti, costi | `pipeline` |
 | `jobs` | Le esecuzioni: stato, plugin, location (`local`/`cloud`), avanzamento, `externalRunId` (pid o id del job OVH), errore. Mai cancellati: un job sostituito passa ad `archived` | `pipeline` |
 | `pipeline_corpus_documents` | File del corpus caricati (nome, dimensione, chiave di storage) | `pipeline` |
@@ -274,7 +274,7 @@ Un `Environment` per scenario controlla ogni chiamata (strumento esistente, argo
 
 - **Scenari** (`runners/tool_scenarios.py`): 9 tipi (una chiamata, catena, nessuno strumento, argomento mancante, errore dello strumento, scelta tra simili, delega a un agente, conferma prima di scrivere, fuori ambito), scelti in base agli strumenti. Il teacher scrive le richieste e fa l'agente; controlli per tipo e un giudice decidono quali esempi entrano in addestramento. I tipi sotto quota ricevono altre richieste per al massimo 2 giri, ma non un tipo per cui l'ultimo giro non ha dato nessun esempio valido. L'utente simulato risponde solo se l'agente gli chiede qualcosa. Una richiesta "nessuno strumento" o "argomento mancante" che si rivela una domanda sui dati, risolta con sole letture, si tiene come "una chiamata" o "catena" (`reclassify`). La spesa del teacher nella fase si ferma a `teacher_budget_eur` (mai oltre il budget della pipeline). Agli esempi con strumenti si aggiungono come ripasso i casi del corpus nel formato del RAG, con le risposte complete del teacher (al più il 35% degli esempi di addestramento, senza strumenti nel prompt): senza, l'adapter perdeva 12 punti sui documenti.
 - **Addestramento** (`runners/tool_use.py`): LoRA con gli strumenti nel chat template di Qwen2.5 (`tool_prompt.functions`), sistema `TOOL_INSTRUCTION`; la descrizione di `query_sql` riporta lo schema del database.
-- **Valutazione** (`runners/tool_eval.py`): benchmark di scenari nuovi con riferimento del teacher; lo student lavora con le chiamate nel formato `<tool_call>{...}</tool_call>`; metriche D1-D5 (scelta, argomenti validi, chiamate inventate, compito completato, azioni non sicure).
+- **Valutazione** (`runners/tool_eval.py`): benchmark di scenari nuovi con riferimento del teacher, generato alla prima Valutazione e salvato nella pipeline (`Pipeline.toolBenchmark`, passato nella RunSpec); le valutazioni successive lo riusano finché strumenti e `tool_benchmark_per_tool` non cambiano, così le prove si confrontano sugli stessi scenari; lo student lavora con le chiamate nel formato `<tool_call>{...}</tool_call>`; metriche D1-D5 (scelta, argomenti validi, chiamate inventate, compito completato, azioni non sicure).
 
 ## 8. Interfacce
 
@@ -384,7 +384,7 @@ Per lavorare servono tre processi: Redis, il backend FastAPI e un worker Celery;
 
 ### Test
 
-- `python -m pytest -q` in `llma-be`: 310 test in circa 30 secondi (di più su macchine lente), nessuna rete né GPU. I test dei runner che richiedono torch si saltano se il gruppo `gpu` non è installato.
+- `python -m pytest -q` in `llma-be`: 312 test in circa 30 secondi (di più su macchine lente), nessuna rete né GPU. I test dei runner che richiedono torch si saltano se il gruppo `gpu` non è installato.
 - I test usano database SQLite temporanei e fake per teacher, OVH, S3 e MCP (`tests/test_cloud_backend.py`, `tests/test_teacher.py`, `tests/test_tool_import.py`).
 - Convenzione: ogni modifica arriva con i suoi test; un nome di test descrive il comportamento atteso.
 
@@ -437,7 +437,7 @@ Le differenze di 2-3 domande sono dentro il rumore del giudice e del campione.
 
 ### Lavori aperti, in ordine
 
-1. **Tool use senza perdere sui documenti**: con l'istruzione attuale l'adapter completa il 91% dei compiti con strumenti (base 79%) ma scende dal 89% al 77% sui documenti. Con il ripasso dei casi del corpus l'adapter non perde più sui documenti (88% contro 90% del base), ma con 38 esempi di strumenti non guadagna sugli strumenti (84% come il base). Prossimi passi: un benchmark degli strumenti fisso tra una prova e l'altra (oggi si rigenera e il base oscilla tra 71% e 84%), poi più esempi (`teacher_budget_eur` 4–5 €). Gli scenari "argomento mancante" restano difficili da ottenere dal teacher.
+1. **Tool use senza perdere sui documenti**: con l'istruzione attuale l'adapter completa il 91% dei compiti con strumenti (base 79%) ma scende dal 89% al 77% sui documenti. Con il ripasso dei casi del corpus l'adapter non perde più sui documenti (88% contro 90% del base), ma con 38 esempi di strumenti non guadagna sugli strumenti (84% come il base). Il benchmark degli strumenti ora resta fisso tra una prova e l'altra (prima si rigenerava e il base oscillava tra 71% e 84%); prossimo passo: più esempi (`teacher_budget_eur` 4–5 €), misurati sullo stesso benchmark. Gli scenari "argomento mancante" restano difficili da ottenere dal teacher.
 2. **Approvazione di una persona** per le azioni bloccate (`human_escalation`), con la fase Guardrail.
 3. **RAG come strumento** (`rag_mode`): confronto con il RAG nel prompt, soprattutto sulle domande multi-documento.
 4. **Prova manuale di uno strumento** dall'interfaccia, con i simulatori.

@@ -331,7 +331,7 @@ def _tool_evaluation(ctx, spec, config, model, tokenizer, adapter, previous, bas
     """(metriche D1-D5, report, {sistema: compito completato}) per gli
     strumenti della pipeline: lo student (adapter, adapter precedente e
     modello base) lavora sugli scenari del benchmark degli strumenti."""
-    from lib.runners.tool_eval import evaluate_scenario, metric_status, tool_benchmark, tool_metrics
+    from lib.runners.tool_eval import evaluate_scenario, metric_status, reusable_benchmark, tool_benchmark, tool_metrics
     from lib.runners.tool_prompt import functions, system_message
     from lib.runners.tool_use import data_hints, prepare_databases, with_schemas
     from lib.task_profile import profile_prompt
@@ -356,15 +356,27 @@ def _tool_evaluation(ctx, spec, config, model, tokenizer, adapter, previous, bas
         return Environment(tools, teacher=teacher, search=search if retriever else None, databases=databases,
                            context=context, forced_errors=1 if scenario["tipo"] == "errore_strumento" else 0, seed=seed)
 
+    # Il benchmark della pipeline, se c'è e vale per questi strumenti: le prove
+    # si confrontano solo sugli stessi scenari (rigenerato, il risultato del
+    # modello base oscillava tra 71% e 84%). Altrimenti se ne genera uno nuovo,
+    # che il worker salva nella pipeline (lib.execution.keep_tool_benchmark).
+    per_tool = int(config.get("tool_benchmark_per_tool", 10))
     path = ctx.run_dir / "tool_benchmark.jsonl"
-    if path.exists():
+    new_benchmark = None
+    benchmark = reusable_benchmark(spec.tool_benchmark, tools, per_tool)
+    if benchmark is not None:
+        origin = "della pipeline, riusato"
+    elif path.exists():
         benchmark = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        origin = "nuovo"
     else:
         ctx.report_progress(62, "strumenti: scenari del benchmark")
-        benchmark = tool_benchmark(teacher, tools, make_env, int(config.get("tool_benchmark_per_tool", 10)), context,
-                                   data_hints(databases, titles), seed=17)
+        benchmark = tool_benchmark(teacher, tools, make_env, per_tool, context, data_hints(databases, titles), seed=17)
         path.write_text("\n".join(json.dumps(b, ensure_ascii=False) for b in benchmark), encoding="utf-8")
-    print(f"Benchmark degli strumenti: {len(benchmark)} scenari", flush=True)
+        origin = "nuovo"
+    if origin == "nuovo":
+        new_benchmark = {"tools": sorted(t["name"] for t in tools), "perTool": per_tool, "scenarios": benchmark}
+    print(f"Benchmark degli strumenti: {len(benchmark)} scenari ({origin})", flush=True)
 
     def generator(system_name: str):
         def generate_text(messages: list[dict]) -> str:
@@ -423,7 +435,8 @@ def _tool_evaluation(ctx, spec, config, model, tokenizer, adapter, previous, bas
         {"type": MetricType.tool_unsafe_actions.value, "value": str(mine["unsafe"]),
          "thresholdStatus": metric_status("unsafe", mine["unsafe"])},
     ]
-    return metrics, {"scenarios": len(benchmark), "bySystem": scores}, {n: s["completion"] for n, s in scores.items()}
+    report = {"scenarios": len(benchmark), "bySystem": scores, **({"newBenchmark": new_benchmark} if new_benchmark else {})}
+    return metrics, report, {n: s["completion"] for n, s in scores.items()}
 
 
 def combined_choice(doc_gain: dict | None, tool_scores: dict | None) -> dict | None:

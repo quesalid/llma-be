@@ -111,3 +111,34 @@ def test_an_adapter_that_loses_much_on_one_side_is_not_kept():
     assert result["choice"] == "base" and not result["keepAdapter"]
     assert "adapter escluso: 12 punti in meno sui documenti" in result["summary"]
     assert combined_choice(doc, None) is doc and combined_choice(doc, {"base": 0.4}) is doc
+
+
+def test_the_tool_benchmark_is_reused_only_for_the_same_tools():
+    stored = {"tools": ["calcolo", "invia_email"], "perTool": 10, "scenarios": [{"tipo": "una_chiamata"}]}
+
+    assert te.reusable_benchmark(stored, [MAIL, CALC], 10) == [{"tipo": "una_chiamata"}]
+    assert te.reusable_benchmark(stored, [CALC], 10) is None
+    assert te.reusable_benchmark(stored, [MAIL, CALC], 5) is None
+    assert te.reusable_benchmark(None, [CALC], 10) is None
+
+
+def test_a_new_tool_benchmark_moves_to_the_pipeline_and_reaches_the_next_evaluation():
+    from lib.execution import keep_tool_benchmark
+    from lib.model_catalog import StudentModel, model_snapshot
+    from lib.models import Job, Pipeline, PipelinePhase, PipelinePhaseType
+    from lib.plugins import get_plugin_for_phase
+    from lib.runners.files import spec_from_dict, spec_to_dict
+
+    student = StudentModel("org/m", "org/m", 1.0)
+    pipeline = Pipeline(id="p", agentModel=student.id, agentModelInfo=model_snapshot(student, license="mit", gated=False))
+    new = {"tools": ["calcolo"], "perTool": 10, "scenarios": [{"tipo": "una_chiamata", "richiesta": "2+2?"}]}
+    phase = PipelinePhase(index=5, phaseType=PipelinePhaseType.evaluation, phaseConfig={},
+                          report={"questions": 3, "tools": {"scenarios": 1, "newBenchmark": new}})
+
+    keep_tool_benchmark(phase, pipeline)
+    evaluation = get_plugin_for_phase(PipelinePhaseType.evaluation).build_spec(Job(id="j", pipeline="p"), phase, pipeline)
+    tool_use = get_plugin_for_phase(PipelinePhaseType.tool_use).build_spec(
+        Job(id="j", pipeline="p"), PipelinePhase(index=4, phaseType=PipelinePhaseType.tool_use, phaseConfig={}), pipeline)
+
+    assert pipeline.toolBenchmark == new and phase.report == {"questions": 3, "tools": {"scenarios": 1}}
+    assert spec_from_dict(spec_to_dict(evaluation)).tool_benchmark == new and tool_use.tool_benchmark is None

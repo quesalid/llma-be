@@ -136,6 +136,9 @@ class Pipeline(Base):
     # Profilo del compito (lib.task_profile): {purpose, audience, language,
     # exampleRequests}. None = pipeline creata prima del profilo.
     taskProfile: Mapped[dict | None] = mapped_column(JSON, default=None)
+    # Benchmark degli strumenti generato dalla prima Valutazione e riusato dalle
+    # successive finché gli strumenti non cambiano: {tools, perTool, scenarios}.
+    toolBenchmark: Mapped[dict | None] = mapped_column(JSON, default=None)
 
 
 class Tool(Base):

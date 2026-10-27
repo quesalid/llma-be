@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from lib.backends.base import RunOutputs, RunSpec
 from lib.backends.errors import RunRejected
 from lib.model_catalog import student_model_for
-from lib.models import Job, JobErrorCode, Pipeline, PipelinePhase
+from lib.models import Job, JobErrorCode, Pipeline, PipelinePhase, PipelinePhaseType
 from lib.task_profile import profile_for
 
 """
@@ -94,6 +94,7 @@ class Plugin(ABC):
             teacher=_teacher_spec(pipeline),
             task_profile=profile_for(pipeline.taskProfile, pipeline.description),
             tools=tools,
+            tool_benchmark=pipeline.toolBenchmark if phase.phaseType == PipelinePhaseType.evaluation else None,
         )
 
     @abstractmethod

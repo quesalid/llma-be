@@ -67,6 +67,17 @@ def run_agent(generate, env, scenario: dict, system: dict) -> Trajectory:
     return trajectory
 
 
+def reusable_benchmark(stored: dict | None, tools: list[dict], per_tool: int) -> list[dict] | None:
+    """Gli scenari del benchmark salvato, se è stato fatto per gli stessi
+    strumenti e con lo stesso numero di scenari per strumento; altrimenti
+    None (va rigenerato)."""
+    if not stored or not stored.get("scenarios"):
+        return None
+    if sorted(stored.get("tools") or []) != sorted(t["name"] for t in tools) or stored.get("perTool") != per_tool:
+        return None
+    return stored["scenarios"]
+
+
 def tool_benchmark(teacher, tools: list[dict], make_env, per_tool: int, context: str, hints: str, seed: int,
                    avoid: list[str] | None = None) -> list[dict]:
     """[{"tipo", "richiesta", "seguito", "strumenti": riferimento}]: scenari

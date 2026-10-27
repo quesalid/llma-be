@@ -42,6 +42,10 @@ class RunSpec:
     # Gli strumenti della pipeline (lib.tools.registry.pipeline_tool_specs):
     # ToolSpec con id, version e samplePath (database d'esempio di query_sql).
     tools: list[dict] | None = None
+    # Il benchmark degli strumenti salvato nella pipeline (Pipeline.toolBenchmark,
+    # vedi lib.runners.tool_eval.reusable_benchmark): la Valutazione lo riusa
+    # invece di rigenerarlo, così le prove successive si confrontano.
+    tool_benchmark: dict | None = None
 
 
 class RunState(str, enum.Enum):
