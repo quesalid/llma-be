@@ -78,6 +78,9 @@ def run(ctx: RunContext) -> None:
         tools = package_tools(spec.tools)
         if tools:
             (package / "tools.json").write_text(json.dumps(tools, indent=2, ensure_ascii=False), encoding="utf-8")
+        if spec.guardrails:
+            (package / "guardrails.json").write_text(json.dumps(spec.guardrails, indent=2, ensure_ascii=False),
+                                                     encoding="utf-8")
 
     name = f"{spec.pipeline_id}-agent"
     manifest = {
@@ -94,6 +97,8 @@ def run(ctx: RunContext) -> None:
         # Strumenti eseguiti dal server e variabili d'ambiente da impostare (solo i nomi).
         "tools": [t["name"] for t in tools],
         "toolCredentials": sorted({env for t in tools for env in t.get("credentials") or []}),
+        # Comportamento dei guardrail nel pacchetto (None = nessuna fase Guardrail).
+        "guardrails": (spec.guardrails or {}).get("violationBehavior") if deployment_format == DeploymentFormat.docker_container else None,
         # La prima richiesta d'esempio del profilo del compito, per gli esempi del README.
         "exampleRequest": next(iter((spec.task_profile or {}).get("exampleRequests") or []), DEFAULT_EXAMPLE_REQUEST),
         "createdAt": datetime.now(timezone.utc).isoformat(),

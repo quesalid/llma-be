@@ -21,7 +21,10 @@
       risponde a una domanda dell'assistente e non è un rifiuto, anche se il
       modello non ha chiesto conferma; la stessa azione non si ripete entro
       REPEAT_WINDOW_SECONDS, nemmeno in richieste successive. Un'azione
-      bloccata torna al modello come errore, che lo spiega all'utente.
+      bloccata torna al modello come errore, che lo spiega all'utente. Con
+      escalate (guardrail "human_escalation"), un'azione irreversibile
+      confermata non parte: va in coda per un operatore, e il modello riceve
+      il codice; dopo l'approvazione la esegue execute_approved.
     - Ciclo (run_agent): al massimo MAX_STEPS passi e REQUEST_SECONDS
       secondi per richiesta. Gli strumenti passati dal client nella
       richiesta (campo tools) tornano al client come tool_calls, nel formato
@@ -104,8 +107,10 @@ class Runtime:
     """Gli strumenti del pacchetto (tools.json) e la loro esecuzione."""
 
     def __init__(self, tools: list[dict], search=None, environ=None, trace: TraceLog | None = None,
-                 http: httpx.Client | None = None, smtp=None, clock=time.time):
+                 http: httpx.Client | None = None, smtp=None, clock=time.time, escalate=None):
         self.tools = {t["name"]: t for t in tools}
+        # escalate(nome, argomenti) -> codice della richiesta in coda per un operatore.
+        self.escalate = escalate
         self.search = search  # search(query, limit) -> [{"documento", "sezione", "testo"}]
         self.environ = os.environ if environ is None else environ
         self.trace = trace or TraceLog(None)
@@ -175,6 +180,13 @@ class Runtime:
                 record["blocked"] = True
                 at = datetime.fromtimestamp(when).strftime("%H:%M")
                 raise ToolError(f"Azione identica già eseguita alle {at}: non la ripeto.")
+            if tool.get("effect") == "irreversible" and self.escalate is not None:
+                code = self.escalate(name, arguments)
+                record["escalated"] = code
+                done.add(key)
+                self._recent[key] = self.clock()
+                return {"stato": "in attesa dell'approvazione di un operatore", "codice": code[:8],
+                        "nota": "L'azione partirà solo se un operatore la approva: dillo all'utente."}
         try:
             result = self._run(tool, arguments)
         except ToolError:
@@ -190,6 +202,26 @@ class Runtime:
         if tool.get("effect", "read") != "read":
             self._recent[key] = self.clock()
         return result
+
+    def execute_approved(self, name: str, arguments: dict) -> dict:
+        """Un'azione approvata da un operatore: si esegue senza altri
+        controlli di conferma. {"ok", "result" | "error"}, con traccia."""
+        start = time.monotonic()
+        record = {"time": datetime.now(timezone.utc).isoformat(), "request": "approvazione", "tool": name,
+                  "arguments": arguments, "ok": False, "blocked": False}
+        try:
+            tool = self.tools.get(name)
+            if tool is None:
+                raise ToolError(f"Strumento inesistente: {name}.")
+            record["result"] = self._run(tool, arguments)
+            record["ok"] = True
+        except ToolError as exc:
+            record["error"] = str(exc)
+        except (CalculationError, SqlError, ValueError, httpx.HTTPError, smtplib.SMTPException, OSError) as exc:
+            record["error"] = str(exc)
+        record["durationMs"] = round(1000 * (time.monotonic() - start))
+        self.trace.write(record)
+        return record
 
     def _run(self, tool: dict, arguments: dict):
         executor = tool["executor"]

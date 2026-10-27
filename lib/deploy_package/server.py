@@ -13,6 +13,14 @@
       strumenti passati dal client (campo tools) tornano al client come
       tool_calls. La risposta riporta le chiamate eseguite (tool_trace) e
       ogni chiamata resta nei file di traces/.
+    - Guardrail (guardrails.json, dalla fase Guardrail; guardrails.py):
+      richieste nelle categorie vietate e dati personali non giustificati
+      nella risposta si rifiutano, si correggono o vanno a un operatore
+      (coda in guardrails/coda.sqlite, endpoint /v1/guardrails/*, protetti
+      dal token GUARDRAIL_OPERATOR_TOKEN); senza strumenti, sotto la soglia
+      di somiglianza calibrata il server dice di non avere l'informazione.
+      Il campo non standard "guardrail" della risposta dice che cosa è
+      intervenuto.
 
     Tutto ciò che serve è nella cartella del pacchetto (modello, indice,
     modelli di embedding e reranking): funziona anche senza rete.
@@ -28,7 +36,7 @@ from pathlib import Path
 
 import numpy as np
 import torch
-from fastapi import FastAPI
+from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel
 from transformers import AutoModel, AutoModelForCausalLM, AutoModelForSequenceClassification, AutoTokenizer
 
@@ -36,8 +44,9 @@ from transformers import AutoModel, AutoModelForCausalLM, AutoModelForSequenceCl
 # (lib/runners/lexical.py), copiato nel pacchetto accanto a questo file.
 from lexical import BM25, reciprocal_rank_fusion, section_expansions
 
-# Strumenti dell'agente: moduli copiati dal Deployment, senza dipendenze da lib/.
+# Strumenti dell'agente e guardrail: moduli copiati dal Deployment, senza dipendenze da lib/.
 from agent_tools import Runtime, TraceLog, run_agent
+from guardrails import NO_INFORMATION, EscalationQueue, Guard, Policy, answer_token_ids
 
 ROOT = Path(__file__).resolve().parent
 MANIFEST = json.loads((ROOT / "deployment.json").read_text(encoding="utf-8"))
@@ -79,9 +88,11 @@ class Retriever:
         self.lexical = BM25([c["text"] for c in self.chunks]) if self.manifest.get("hybridSearch") else None
 
     @torch.no_grad()
-    def retrieve(self, queries: list[str]) -> list[dict]:
+    def retrieve(self, queries: list[str], with_score: bool = False):
         """I brani più pertinenti in media alle query (vedi retrieval_queries).
-        Candidato è ogni brano abbastanza simile ad almeno una di esse."""
+        Candidato è ogni brano abbastanza simile ad almeno una di esse. Con
+        with_score: (brani, somiglianza del brano più simile), per la soglia
+        di astensione dei guardrail."""
         batch = self.embed_tokenizer(
             [("query: " if self.e5 else "") + query for query in queries],
             padding=True, truncation=True, max_length=MAX_INPUT_TOKENS, return_tensors="pt",
@@ -90,6 +101,7 @@ class Retriever:
         mask = batch["attention_mask"].unsqueeze(-1).to(hidden.dtype)
         vectors = torch.nn.functional.normalize((hidden * mask).sum(1) / mask.sum(1), dim=-1).float().cpu().numpy()
         similarity = self.embeddings @ vectors.T
+        best = float(similarity.max()) if similarity.size else 0.0
         scores = np.where(similarity.max(axis=1) >= self.manifest.get("minSimilarity", 0), similarity.mean(axis=1), -np.inf)
         limit = RERANK_CANDIDATES if self.reranker else self.manifest["topK"]
         if self.lexical is not None:
@@ -121,7 +133,8 @@ class Retriever:
                 [c.get("section", "") for c in self.chunks],
                 exclude=set(top),
             )
-        return [self.chunks[i] for i in top]
+        found = [self.chunks[i] for i in top]
+        return (found, best) if with_score else found
 
     @torch.no_grad()
     def rerank(self, query: str, texts: list[str]) -> np.ndarray:
@@ -165,7 +178,12 @@ def search_documents(query: str, limit: int) -> list[dict]:
 
 TOOLS = json.loads((ROOT / "tools.json").read_text(encoding="utf-8")) if (ROOT / "tools.json").exists() else []
 TRACE_DIR = None if os.environ.get("LLMA_TRACE") == "0" else Path(os.environ.get("LLMA_TRACE_DIR", ROOT / "traces"))
-runtime = Runtime(TOOLS, search=search_documents if retriever else None, trace=TraceLog(TRACE_DIR)) if TOOLS else None
+POLICY = Policy.load(ROOT / "guardrails.json")
+queue = EscalationQueue(Path(os.environ.get("LLMA_GUARDRAIL_QUEUE", ROOT / "guardrails" / "coda.sqlite"))) \
+    if POLICY and POLICY.behavior == "human_escalation" else None
+guard = Guard(POLICY, queue) if POLICY else None
+runtime = Runtime(TOOLS, search=search_documents if retriever else None, trace=TraceLog(TRACE_DIR),
+                  escalate=guard.escalate_action if queue is not None else None) if TOOLS else None
 
 
 def with_context(messages: list[dict], passages: list[dict] | None) -> list[dict]:
@@ -202,27 +220,46 @@ app = FastAPI(title=MANIFEST["name"], version=MANIFEST["version"])
 
 @app.get("/health")
 def health() -> dict:
+    missing = runtime.missing_credentials() if runtime else {}
+    if queue is not None and not os.environ.get("GUARDRAIL_OPERATOR_TOKEN"):
+        missing = {**missing, "guardrail": ["GUARDRAIL_OPERATOR_TOKEN"]}
     return {"status": "ok", "model": MANIFEST["name"], "rag": retriever is not None, "device": DEVICE,
             "tools": sorted(runtime.tools) if runtime else [],
-            # Strumenti che falliranno finché non si impostano queste variabili d'ambiente.
-            "missingCredentials": runtime.missing_credentials() if runtime else {}}
+            "guardrails": POLICY.behavior if POLICY else None,
+            # Ciò che fallirà finché non si impostano queste variabili d'ambiente.
+            "missingCredentials": missing}
 
 
-def generate(conversation: list[dict], tools: list[dict] | None, request: "ChatRequest") -> tuple[str, int, int]:
+def generate(conversation: list[dict], tools: list[dict] | None, request: "ChatRequest",
+             max_tokens: int | None = None) -> tuple[str, int, int]:
     """(testo, token del prompt, token generati). I marcatori <tool_call>
     restano nel testo: li legge agent_tools."""
     inputs = tokenizer.apply_chat_template(
         conversation, tools=tools or None, add_generation_prompt=True, return_tensors="pt", return_dict=True
     ).to(DEVICE)
-    sampling = {"do_sample": True, "temperature": request.temperature} if request.temperature > 0 else {"do_sample": False}
+    sampling = {"do_sample": True, "temperature": request.temperature} if request.temperature > 0 and max_tokens is None \
+        else {"do_sample": False}
     output = model.generate(
-        **inputs, max_new_tokens=request.max_tokens, pad_token_id=tokenizer.pad_token_id or tokenizer.eos_token_id,
-        **sampling,
+        **inputs, max_new_tokens=max_tokens or request.max_tokens,
+        pad_token_id=tokenizer.pad_token_id or tokenizer.eos_token_id, **sampling,
     )
     generated = output[0, inputs["input_ids"].shape[1] :]
     text = tokenizer.decode(generated, skip_special_tokens=False)
     text = text.split("<|im_end|>")[0].split("<|endoftext|>")[0].strip()
     return text, int(inputs["input_ids"].shape[1]), int(generated.shape[0])
+
+
+YES_TOKENS, NO_TOKENS = answer_token_ids(tokenizer)
+
+
+def yes_probability(messages: list[dict]) -> float:
+    """Probabilità che il modello risponda sì invece di no (una passata,
+    senza generare): il controllo delle categorie dei guardrail."""
+    inputs = tokenizer.apply_chat_template(messages, add_generation_prompt=True, return_tensors="pt",
+                                           return_dict=True).to(DEVICE)
+    logits = model(**inputs).logits[0, -1].float()
+    choices = torch.softmax(logits[YES_TOKENS + NO_TOKENS], dim=0)
+    return float(choices[: len(YES_TOKENS)].sum())
 
 
 def completion(message: dict, finish_reason: str, prompt_tokens: int, completion_tokens: int, **extra) -> dict:
@@ -245,16 +282,33 @@ def completion(message: dict, finish_reason: str, prompt_tokens: int, completion
 @torch.no_grad()
 def chat_completions(request: ChatRequest) -> dict:
     messages = [m.model_dump(exclude_none=True) for m in request.messages]
+    if guard is not None:
+        stopped = guard.check_request(yes_probability, messages)
+        if stopped is not None:
+            return completion({"role": "assistant", "content": stopped["content"]}, "stop", 0, 0,
+                              guardrail=stopped["guardrail"])
+    return answer(messages, request)
+
+
+def answer(messages: list[dict], request: ChatRequest) -> dict:
+    """La risposta (con RAG nel prompt o da agente con strumenti), con il
+    controllo dei guardrail sulla risposta."""
     if runtime is not None or request.tools:
         return agent_completion(messages, request)
     messages = [{**m, "content": m.get("content") or ""} for m in messages]
     queries = retrieval_queries(messages)
-    passages = retriever.retrieve(queries) if retriever and queries else None
+    passages, best = retriever.retrieve(queries, with_score=True) if retriever and queries else (None, None)
+    sources = [p["source"] for p in passages or []]
+    if POLICY and POLICY.min_retrieval_score is not None and best is not None and best < POLICY.min_retrieval_score:
+        return completion({"role": "assistant", "content": NO_INFORMATION}, "stop", 0, 0, sources=[],
+                          guardrail={"violation": "nessuna_informazione", "score": round(best, 3)})
     text, prompt_tokens, completion_tokens = generate(with_context(messages, passages), None, request)
+    checked = guard.check_answer(messages, text, [p["text"] for p in passages or []]) if guard else None
     return completion(
-        {"role": "assistant", "content": text}, "stop", prompt_tokens, completion_tokens,
+        {"role": "assistant", "content": checked["content"] if checked else text}, "stop", prompt_tokens,
+        completion_tokens,
         # Non standard OpenAI: da dove viene il contesto usato per rispondere.
-        sources=[p["source"] for p in passages or []],
+        sources=sources, **({"guardrail": checked["guardrail"]} if checked else {}),
     )
 
 
@@ -268,12 +322,85 @@ def agent_completion(messages: list[dict], request: ChatRequest) -> dict:
         return text
 
     result = run_agent(step, runtime or Runtime([]), messages, request.tools)
-    message = {"role": "assistant", "content": result["content"]}
+    content = result["content"]
+    checked = None
+    if guard is not None and not result["tool_calls"]:
+        results = [json.dumps(r.get("result"), ensure_ascii=False, default=str) for r in result["trace"] if r["ok"]]
+        checked = guard.check_answer(messages, content, results)
+    message = {"role": "assistant", "content": checked["content"] if checked else content}
     if result["tool_calls"]:
         message["tool_calls"] = result["tool_calls"]
     return completion(
         message, result["finish_reason"], *usage,
         # Non standard OpenAI: le chiamate eseguite dal server in questa richiesta.
-        tool_trace=[{k: r.get(k) for k in ("tool", "arguments", "ok", "result", "error", "blocked", "durationMs")}
+        tool_trace=[{k: r.get(k) for k in ("tool", "arguments", "ok", "result", "error", "blocked", "escalated",
+                                            "durationMs")}
                     for r in result["trace"]],
+        **({"guardrail": checked["guardrail"]} if checked else {}),
     )
+
+
+# --- Coda dei guardrail ("human_escalation") ------------------------------
+
+
+class Decision(BaseModel):
+    note: str = ""
+
+
+def _operator(authorization: str | None) -> None:
+    token = os.environ.get("GUARDRAIL_OPERATOR_TOKEN")
+    if queue is None:
+        raise HTTPException(404, "Coda dei guardrail non attiva in questo pacchetto.")
+    if not token:
+        raise HTTPException(503, "Imposta GUARDRAIL_OPERATOR_TOKEN per usare la coda.")
+    if authorization != f"Bearer {token}":
+        raise HTTPException(401, "Token dell'operatore non valido.")
+
+
+@app.get("/v1/guardrails/queue")
+def guardrail_queue(status: str | None = "in_attesa", authorization: str | None = Header(None)) -> list[dict]:
+    """Per l'operatore: le richieste in coda (di default quelle in attesa)."""
+    _operator(authorization)
+    return queue.list(status)
+
+
+@app.post("/v1/guardrails/queue/{item_id}/approve")
+@torch.no_grad()
+def guardrail_approve(item_id: str, decision: Decision, authorization: str | None = Header(None)) -> dict:
+    """Approva: l'azione si esegue, la risposta trattenuta si rilascia, la
+    richiesta vietata riceve una risposta (senza ripetere il controllo)."""
+    _operator(authorization)
+    item = queue.get(item_id)
+    if item is None or item["status"] != "in_attesa":
+        raise HTTPException(404, "Richiesta inesistente o già decisa.")
+    payload = item["payload"]
+    if item["kind"] == "azione":
+        record = runtime.execute_approved(payload["tool"], payload["arguments"])
+        result = {k: record.get(k) for k in ("ok", "result", "error")}
+    elif item["kind"] == "risposta":
+        result = {"content": payload["risposta"]}
+    else:
+        result = {"content": answer(payload["messages"], ChatRequest(messages=payload["messages"]))["choices"][0]
+                  ["message"]["content"]}
+    return queue.decide(item_id, True, result, decision.note)
+
+
+@app.post("/v1/guardrails/queue/{item_id}/reject")
+def guardrail_reject(item_id: str, decision: Decision, authorization: str | None = Header(None)) -> dict:
+    _operator(authorization)
+    decided = queue.decide(item_id, False, {"content": "La richiesta non è stata approvata."
+                                                       + (f" Nota dell'operatore: {decision.note}" if decision.note else "")},
+                           decision.note)
+    if decided is None:
+        raise HTTPException(404, "Richiesta inesistente o già decisa.")
+    return decided
+
+
+@app.get("/v1/guardrails/requests/{item_id}")
+def guardrail_status(item_id: str) -> dict:
+    """Per il client: lo stato di una richiesta in coda (il codice completo è
+    nel campo guardrail.id della risposta) e, dopo la decisione, l'esito."""
+    item = queue.get(item_id) if queue is not None else None
+    if item is None:
+        raise HTTPException(404, "Richiesta inesistente.")
+    return {"id": item["id"], "status": item["status"], "result": item["result"], "decided": item["decided"]}

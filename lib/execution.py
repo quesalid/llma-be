@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 
 from lib.backends import ExecutionBackend, RunState
 from lib.backends.errors import RunRejected
-from lib.models import Job, JobErrorCode, JobStatus, Pipeline, PipelinePhase, PipelinePhaseStatus
+from lib.models import Job, JobErrorCode, JobStatus, Pipeline, PipelinePhase, PipelinePhaseStatus, PipelinePhaseType
 from lib.plugins import Plugin
 
 ACTIVE_JOB_STATUSES = (JobStatus.waiting, JobStatus.ready, JobStatus.in_progress)
@@ -61,6 +61,7 @@ def advance_job(
                 outputs = backend.collect_outputs(job, plugin.build_spec(job, phase, pipeline, input_model, input_index, tools))
                 plugin.finalize(job, phase, outputs)
                 keep_tool_benchmark(phase, pipeline)
+                keep_guardrail_policy(phase, pipeline)
                 job.status = JobStatus.completed
             elif status.state == RunState.failed:
                 _mark_errored(
@@ -118,3 +119,12 @@ def keep_tool_benchmark(phase: PipelinePhase, pipeline: Pipeline) -> None:
         return
     pipeline.toolBenchmark = tools["newBenchmark"]
     phase.report = {**phase.report, "tools": {k: v for k, v in tools.items() if k != "newBenchmark"}}
+
+
+def keep_guardrail_policy(phase: PipelinePhase, pipeline: Pipeline) -> None:
+    """La politica dei guardrail decisa dalla fase Guardrail passa alla
+    pipeline (Pipeline.guardrailPolicy), da cui il Deployment la scrive nel
+    pacchetto."""
+    policy = (phase.report or {}).get("policy")
+    if phase.phaseType == PipelinePhaseType.guardrails and policy:
+        pipeline.guardrailPolicy = policy

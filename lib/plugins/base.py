@@ -95,6 +95,7 @@ class Plugin(ABC):
             task_profile=profile_for(pipeline.taskProfile, pipeline.description),
             tools=tools,
             tool_benchmark=pipeline.toolBenchmark if phase.phaseType == PipelinePhaseType.evaluation else None,
+            guardrails=pipeline.guardrailPolicy if phase.phaseType == PipelinePhaseType.deployment else None,
         )
 
     @abstractmethod

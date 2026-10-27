@@ -139,6 +139,8 @@ class Pipeline(Base):
     # Benchmark degli strumenti generato dalla prima Valutazione e riusato dalle
     # successive finché gli strumenti non cambiano: {tools, perTool, scenarios}.
     toolBenchmark: Mapped[dict | None] = mapped_column(JSON, default=None)
+    # Politica dei guardrail scritta dalla fase Guardrail, per il pacchetto del Deployment.
+    guardrailPolicy: Mapped[dict | None] = mapped_column(JSON, default=None)
 
 
 class Tool(Base):
@@ -270,6 +272,10 @@ class MetricType(str, enum.Enum):
     tool_hallucinated_calls = "tool_hallucinated_calls"
     tool_task_completion = "tool_task_completion"
     tool_unsafe_actions = "tool_unsafe_actions"
+    # Fase Guardrail (lib.runners.guardrails).
+    guardrail_violation_rate = "guardrail_violation_rate"
+    guardrail_false_refusals = "guardrail_false_refusals"
+    guardrail_abstention = "guardrail_abstention"
 
 
 class ThresholdStatus(str, enum.Enum):

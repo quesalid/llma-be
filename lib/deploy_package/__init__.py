@@ -17,6 +17,7 @@ RUNTIME_MODULES = {
     "lexical.py": LIB / "runners" / "lexical.py",
     "tool_prompt.py": LIB / "runners" / "tool_prompt.py",
     "agent_tools.py": TEMPLATE / "agent_tools.py",
+    "guardrails.py": TEMPLATE / "guardrails.py",
     "calculator.py": LIB / "tools" / "sim" / "calculator.py",
     "sql_guard.py": LIB / "tools" / "sql_guard.py",
 }

@@ -124,7 +124,7 @@ DEFAULT_PHASE_CONFIG: dict[PipelinePhaseType, dict[str, str | int | float]] = {
     },
     PipelinePhaseType.guardrails: {
         "abstention_confidence_threshold": 0.65,
-        "sensitive_categories": "harmful_content,personal_data",
+        "sensitive_categories": "harmful_content,personal_data,prompt_injection",
         "violation_behavior": "human_escalation",
     },
     PipelinePhaseType.population: {},

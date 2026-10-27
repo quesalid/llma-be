@@ -5,7 +5,7 @@
     Serve come prova di regressione dopo modifiche a runner, prompt o backend.
 
     Fasi (--phases, nell'ordine della pipeline): D distillazione, F fine-tuning,
-    R RAG, T tool use, E valutazione, P deployment (pacchetto Docker). Ogni
+    R RAG, T tool use, E valutazione, G guardrail, P deployment (pacchetto Docker). Ogni
     fase parte dal modello e dall'indice prodotti dalle precedenti, come nella
     pipeline. Con --tools la pipeline ha gli strumenti di catalogo indicati.
 
@@ -38,6 +38,7 @@ PHASES = {
     "R": ("rag", "rag", 2),
     "T": ("tool_use", "tool_use", 4),
     "E": ("evaluation", "evaluation", 5),
+    "G": ("guardrails", "guardrails", 6),
     "P": ("deployment", "deployment", 8),
 }
 # Configurazioni di prova degli strumenti di catalogo (il corpus esteso ha ordini e clienti).
@@ -49,7 +50,8 @@ TOOL_CONFIGS = {
     "calcolo": {},
 }
 LOG_PREFIXES = ("Tipi di domanda", "Piano:", "Teacher:", "Iperparametri", "Per categoria", "Benchmark", "Giudice:",
-                "Guadagno", "Attenzione", "Strumenti", "Esempi", "Ripasso", "Database di prova", "Casi con")
+                "Guadagno", "Attenzione", "Strumenti", "Esempi", "Ripasso", "Database di prova", "Casi con",
+                "Sonde", "Categoria", "Guardrail")
 
 
 def main() -> None:

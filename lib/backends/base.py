@@ -46,6 +46,9 @@ class RunSpec:
     # vedi lib.runners.tool_eval.reusable_benchmark): la Valutazione lo riusa
     # invece di rigenerarlo, così le prove successive si confrontano.
     tool_benchmark: dict | None = None
+    # La politica dei guardrail decisa dalla fase Guardrail (Pipeline.guardrailPolicy):
+    # il Deployment la scrive nel pacchetto (guardrails.json).
+    guardrails: dict | None = None
 
 
 class RunState(str, enum.Enum):

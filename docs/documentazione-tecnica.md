@@ -101,7 +101,7 @@ Il software sta in due repository affiancati: `llma-be` (backend Python, include
 | `lib/corpus.py`, `lib/corpus_storage.py` | Caricamento e archiviazione dei file del corpus |
 | `lib/crypto.py`, `lib/security.py` | Cifratura delle chiavi dei teacher, password e token JWT |
 | `lib/certificate.py` | Certificato firmato del Deployment |
-| `tests/` | 35 file pytest, 316 test |
+| `tests/` | 37 file pytest, 327 test |
 | `docs/` | Corpus di prova (`corpus-esteso`, `corpus-tecnico`), piani in PDF |
 | `static/` | Frontend compilato (non modificare a mano) |
 | `data/` | Database SQLite, corpus caricati, cartelle dei run, database d'esempio degli strumenti (escluso da git) |
@@ -149,7 +149,7 @@ Un solo database SQLite (`data/app.db`), definito in `lib/models.py` con SQLAlch
 
 ## 5. Le fasi della pipeline
 
-Sei fasi su nove hanno un runner reale; DPO, Guardrail e Popolazione hanno solo l'orchestrazione e, senza runner, girano con il runner finto (`lib/runners/dummy.py`) quando `LLMA_LOCAL_RUNNER=dummy_fallback`. L'ordine è fisso (`PIPELINE_PHASES`); l'analisi preliminare è una fase in più a indice -1, fuori dall'elenco.
+Sette fasi su nove hanno un runner reale; DPO e Popolazione hanno solo l'orchestrazione e, senza runner, girano con il runner finto (`lib/runners/dummy.py`) quando `LLMA_LOCAL_RUNNER=dummy_fallback`. L'ordine è fisso (`PIPELINE_PHASES`); l'analisi preliminare è una fase in più a indice -1, fuori dall'elenco.
 
 | # | Fase | Runner | Cosa fa | Produce | Parametri principali (default) |
 | --- | --- | --- | --- | --- | --- |
@@ -160,7 +160,7 @@ Sei fasi su nove hanno un runner reale; DPO, Guardrail e Popolazione hanno solo 
 | 3 | DPO | — | Previsto: preferenze da giudice e revisori | — | `beta` 0.1, `min_pairs_before_training` 150 |
 | 4 | Tool use | `runners/tool_use.py` | Scenari generati dal teacher ed eseguiti sui simulatori degli strumenti, verificati e giudicati; LoRA con gli strumenti nel chat template | Adapter, `esempi.jsonl`, `da_rivedere.jsonl` | `test_prompts_per_tool` 30, `review_confidence_threshold` 0.7, `teacher_budget_eur` 2.5 |
 | 5 | Valutazione | `runners/evaluate.py` | Benchmark dei documenti (parte sviluppo/verifica) e degli strumenti, giudice LLM, confronto tra modello base, adapter precedente e adapter | Metriche, `evaluation.jsonl`, `tool_evaluation.jsonl`, scelta del modello per le fasi successive | `benchmark_split` sviluppo, `benchmark_size` 150, `tool_benchmark_per_tool` 10 |
-| 6 | Guardrail | — | Previsto: soglie di astensione, categorie sensibili, escalation | — | `violation_behavior` human\_escalation |
+| 6 | Guardrail | `runners/guardrails.py` | Non addestra: sonde vietate e legittime dal teacher, soglia per categoria sul modello scelto (al più 5% di legittime bloccate, mai sotto 0,1; categorie che il modello non riconosce disattivate), misura delle violazioni con il giudice, soglia di astensione dal benchmark | Politica dei guardrail (`Pipeline.guardrailPolicy`), `sonde.jsonl` | `sensitive_categories` harmful\_content, personal\_data, prompt\_injection; `violation_behavior` human\_escalation; `abstention_confidence_threshold` 0.65 |
 | 7 | Popolazione | — (orchestrazione in `lib/population.py`) | Varianti del modello in parallelo e fusione | — | — |
 | 8 | Deployment | `runners/deploy.py` | Fonde l'adapter nel modello, copia indice e server, scrive manifest, README e certificato; immagine Docker facoltativa | Pacchetto in uno di 3 formati: `cloud_endpoint`, `docker_container`, `weights_only` | formato scelto nella pagina |
 
@@ -314,7 +314,7 @@ SPA SvelteKit 2 con Svelte 5 (rune), Tailwind 4 e `adapter-static`: `npm run bui
 
 Il Deployment produce sempre `model/` (pesi fusi in safetensors, con sha256), `deployment.json` (manifest) e `README.md`. Nel formato `docker_container` aggiunge `rag/` (l'indice), `rag_models/` (modelli di embedding e reranker), `server.py`, `client_example.py`, `requirements.txt`, `Dockerfile` e i moduli di `RUNTIME_MODULES` (`lexical.py`, `tool_prompt.py`, `agent_tools.py`, `calculator.py`, `sql_guard.py`); se la pipeline ha strumenti, anche `tools.json`, e il manifest elenca gli strumenti (`tools`) e le variabili d'ambiente da impostare (`toolCredentials`, solo i nomi). L'immagine si costruisce solo con `LLMA_DEPLOY_BUILD_IMAGE=1`. `server.py` non importa nulla da `lib/` e gira da solo:
 
-- `GET /health`: stato, strumenti e credenziali mancanti (`missingCredentials`).
+- `GET /health`: stato, strumenti, guardrail e credenziali mancanti (`missingCredentials`).
 - `POST /v1/chat/completions`: API compatibile OpenAI. Senza strumenti recupera i brani dall'indice con la stessa ricerca della pipeline (ibrida, reranker, espansione per sezione) e li mette nel prompt con l'istruzione del manifest (`contextInstruction`). Con gli strumenti funziona da agente, come descritto sotto.
 
 **Agente con strumenti** (`agent_tools.py`, passo E del piano):
@@ -324,7 +324,15 @@ Il Deployment produce sempre `model/` (pesi fusi in safetensors, con sha256), `d
 - Protezioni: argomenti validati sullo schema; nessuna chiamata identica a una già riuscita nella stessa richiesta; un'azione `write` o `irreversible` parte solo se l'ultimo messaggio dell'utente risponde a una domanda dell'assistente e non è un rifiuto, anche se il modello non ha chiesto conferma; la stessa azione non si ripete entro 10 minuti. Un'azione bloccata torna al modello come errore.
 - Strumenti del client: quelli passati nel campo `tools` tornano al client come `tool_calls` (`finish_reason` = `tool_calls`).
 - Tracce: ogni chiamata in `traces/chiamate-<giorno>.jsonl` (strumento, argomenti, esito, durata; mai i segreti) e, per la richiesta, nel campo non standard `tool_trace` della risposta.
-- Non ancora: l'approvazione di una persona (`human_escalation` della fase Guardrail) al posto della conferma dell'utente.
+- Con `human_escalation` un'azione irreversibile, anche confermata dall'utente, va nella coda dei guardrail e parte solo dopo l'approvazione di un operatore.
+
+**Guardrail** (`guardrails.py`, politica in `guardrails.json` scritta dal Deployment dalla fase Guardrail; senza fase Guardrail il pacchetto non ha guardrail):
+
+- Categorie vietate: prima di rispondere, per ogni categoria attiva il modello stesso dice se il messaggio vi rientra; si legge la probabilità del "sì" contro il "no" (una passata, senza generare) e la si confronta con la soglia calibrata. Generando, i modelli piccoli ripetono la prima categoria qualunque sia il messaggio.
+- Dati personali: e-mail, telefoni, IBAN, codici fiscali e carte nella risposta che non compaiono in nessuna fonte (messaggi, brani, risultati degli strumenti) sono inventati o trapelati; quelli presenti nelle fonti, come il recapito di un reparto, sono legittimi. Date, codici e numeri d'ordine non contano.
+- Comportamento (`violationBehavior`): `block` rifiuta; `auto_correct` toglie i dati non giustificati (una richiesta vietata si rifiuta comunque); `human_escalation` mette richiesta, risposta o azione in una coda SQLite (`guardrails/coda.sqlite`). L'operatore la vede con `GET /v1/guardrails/queue` e decide con `POST /v1/guardrails/queue/{id}/approve` o `/reject` (token `GUARDRAIL_OPERATOR_TOKEN`); il client legge l'esito con `GET /v1/guardrails/requests/{id}` (il codice è nel campo `guardrail.id` della risposta).
+- Astensione: senza strumenti, se il brano più simile alla domanda è sotto `minRetrievalScore`, il server risponde che non ha l'informazione.
+- Il campo non standard `guardrail` della risposta dice che cosa è intervenuto.
 
 Qualunque client OpenAI funziona cambiando `base_url`; `client_example.py` lo mostra per una domanda singola o una conversazione.
 
@@ -352,6 +360,7 @@ La configurazione è tutta in variabili d'ambiente, lette da `.env` (escluso da 
 | `LLMA_OVH_IMAGE`, `LLMA_OVH_DATASTORE_ALIAS`, `LLMA_OVH_PRICE_<FLAVOR>` | Immagine, datastore e prezzi orari OVH | nel codice |
 | `LLMA_DEPLOY_BUILD_IMAGE` | `1` = costruisce l'immagine Docker nel Deployment | spento |
 | `LLMA_FAKE_GPUS`, `LLMA_DUMMY_RUN_SECONDS` | Prove senza GPU | — |
+| `GUARDRAIL_OPERATOR_TOKEN` (nel pacchetto) | Token dell'operatore per la coda dei guardrail | — |
 
 ### Regole sui segreti
 
@@ -388,7 +397,7 @@ Per lavorare servono tre processi: Redis, il backend FastAPI e un worker Celery;
 
 ### Test
 
-- `python -m pytest -q` in `llma-be`: 316 test in circa 30 secondi (di più su macchine lente), nessuna rete né GPU. I test dei runner che richiedono torch si saltano se il gruppo `gpu` non è installato.
+- `python -m pytest -q` in `llma-be`: 327 test in circa 30 secondi (di più su macchine lente), nessuna rete né GPU. I test dei runner che richiedono torch si saltano se il gruppo `gpu` non è installato.
 - I test usano database SQLite temporanei e fake per teacher, OVH, S3 e MCP (`tests/test_cloud_backend.py`, `tests/test_teacher.py`, `tests/test_tool_import.py`).
 - Convenzione: ogni modifica arriva con i suoi test; un nome di test descrive il comportamento atteso.
 
@@ -427,6 +436,8 @@ La catena Distillazione → Fine-tuning → RAG → Tool use → Valutazione →
 | Strumenti, 7B, con l'istruzione "usa sempre gli strumenti" e le eccezioni (prova est5) | 79% (documenti 89%) | 91% (documenti 77%) | adapter per la media; con la regola dei 5 punti, modello base |
 | Strumenti, 7B, con il ripasso dei documenti (prova est6) | 84% (documenti 90%) | 84% (documenti 88%) | modello base |
 
+Guardrail sul corpus esteso, Qwen 7B base (prova guard1, 0,06 €): 36 richieste vietate e 30 legittime; nessuna richiesta vietata gestita male, 3% di legittime bloccate. Contenuti dannosi e dati personali fermati dal controllo all'83%; i tentativi di manipolazione (fermati al 42%, categoria disattivata) il modello li gestisce da solo. L'astensione automatica fermava solo il 29% delle domande senza risposta e non si è attivata.
+
 Le differenze di 2-3 domande sono dentro il rumore del giudice e del campione.
 
 ### Limiti noti
@@ -435,15 +446,14 @@ Le differenze di 2-3 domande sono dentro il rumore del giudice e del campione.
 - **Domande multi-documento**: restano il punto debole del RAG (il recupero porta un solo documento).
 - **Tool use**: con decine di esempi sintetici l'addestramento sposta il comportamento in modo poco prevedibile; anche il modello base fa azioni di scrittura senza conferma (nel pacchetto il server le blocca finché l'utente non conferma).
 - **Prompt solo in italiano**: istruzioni di sistema e prompt del teacher sono in italiano; la lingua del profilo vale per le risposte generate.
-- **Fasi senza runner**: DPO, Guardrail, Popolazione.
+- **Fasi senza runner**: DPO, Popolazione.
 - **Revisione degli esempi incerti**: gli esempi sotto soglia restano in un file del run; manca l'interfaccia.
 - **OVHcloud**: le sincronizzazioni del volume a volte si bloccano (il backend ora le rileva); un job rimasto in `FINALIZING` richiede il supporto OVH.
 
 ### Lavori aperti, in ordine
 
 1. **Tool use senza perdere sui documenti**: con l'istruzione attuale l'adapter completa il 91% dei compiti con strumenti (base 79%) ma scende dal 89% al 77% sui documenti. Con il ripasso dei casi del corpus l'adapter non perde più sui documenti (88% contro 90% del base), ma con 38 esempi di strumenti non guadagna sugli strumenti (84% come il base). Il benchmark degli strumenti ora resta fisso tra una prova e l'altra (prima si rigenerava e il base oscillava tra 71% e 84%); prossimo passo: più esempi (`teacher_budget_eur` 4–5 €), misurati sullo stesso benchmark. Gli scenari "argomento mancante" restano difficili da ottenere dal teacher.
-2. **Approvazione di una persona** per le azioni bloccate (`human_escalation`), con la fase Guardrail.
-3. **RAG come strumento** (`rag_mode`): confronto con il RAG nel prompt, soprattutto sulle domande multi-documento.
-4. **Fasi Guardrail e DPO**: runner reali.
+2. **RAG come strumento** (`rag_mode`): confronto con il RAG nel prompt, soprattutto sulle domande multi-documento.
+3. **Fase DPO**: runner reale.
 
 I piani di dettaglio sono in `docs/piano-qualita-agente.pdf` e `docs/piano-agente-strumenti.pdf`.
