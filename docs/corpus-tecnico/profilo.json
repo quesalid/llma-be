@@ -1,0 +1,10 @@
+{
+  "purpose": "Supporto tecnico sulle pompe di calore Idra: parametri, codici di errore, installazione, manutenzione, compatibilità di accessori e ricambi, aggiornamenti del firmware",
+  "audience": "Installatori e tecnici dei Centri Assistenza Autorizzati",
+  "language": "it",
+  "exampleRequests": [
+    "L'unità è in blocco con E05, cosa controllo?",
+    "Che bollitore abbino a un HP-9?",
+    "Come imposto la modalità notturna?"
+  ]
+}

@@ -399,7 +399,7 @@ Ogni corpus si rigenera con `genera_corpus.py`, che controlla la coerenza tra fa
 
 ### Prove reali
 
-Le prove end-to-end su GPU si fanno con il backend `cloud` (OVHcloud): una catena di fasi su un corpus di prova costa da 1 a 5 euro e richiede 1-3 ore. Gli script usati finora non sono nel repository: andrebbero portati in `scripts/` come prova di regressione.
+Le prove end-to-end su GPU si fanno con il backend `cloud` (OVHcloud): una catena di fasi su un corpus di prova costa da 1 a 5 euro e richiede 1-3 ore. Lo script `scripts/e2e.py` esegue una catena di fasi (`--phases D,F,R,T,E,P`) su una pipeline in memoria con lo stesso codice del worker, sul cloud, sulla GPU locale o con il backend simulato (gratis, per provare lo script); i profili del compito dei due corpus sono in `docs/corpus-*/profilo.json`. Opzioni in `python scripts/e2e.py --help`.
 
 ### Convenzioni
 
@@ -442,6 +442,5 @@ Le differenze di 2-3 domande sono dentro il rumore del giudice e del campione.
 3. **RAG come strumento** (`rag_mode`): confronto con il RAG nel prompt, soprattutto sulle domande multi-documento.
 4. **Prova manuale di uno strumento** dall'interfaccia, con i simulatori.
 5. **Fasi Guardrail e DPO**: runner reali.
-6. **Script di prova end-to-end** nel repository e README dei due repository.
 
 I piani di dettaglio sono in `docs/piano-qualita-agente.pdf` e `docs/piano-agente-strumenti.pdf`.

@@ -1,0 +1,10 @@
+{
+  "purpose": "Assistente interno di Nordica Componenti: risponde ai dipendenti su organizzazione, contatti, procedure, regolamenti e prodotti dell'azienda",
+  "audience": "Dipendenti e nuovi assunti",
+  "language": "it",
+  "exampleRequests": [
+    "Chi devo chiamare per un problema con la VPN?",
+    "Quanto preavviso serve per chiedere le ferie?",
+    "Come apro una richiesta di acquisto?"
+  ]
+}
