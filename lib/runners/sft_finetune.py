@@ -147,13 +147,16 @@ def _run(ctx: RunContext) -> None:
     ctx.set_outputs(metrics=sft_metrics(result.start_loss, result.final_loss), model=result.model, cost=cost)
 
 
-def add_case_context(ctx: RunContext, corpus_files: list[Path], output: Path, teacher=None) -> Path | None:
+def add_case_context(ctx: RunContext, corpus_files: list[Path], output: Path, teacher=None,
+                     budget_eur: float | None = None) -> Path | None:
     """I casi del corpus nel formato del RAG, in output: per ogni
     conversazione, all'ultima domanda si danno i CONTEXT_PASSAGES brani dei
     documenti (sezioni) più simili a domanda e risposta. Si tengono solo i
     casi in cui i brani contengono i dati della risposta: insegnare a
     rispondere senza prove nei brani insegnerebbe a inventare. None se il
-    corpus non ha documenti o nessun caso ha brani adatti."""
+    corpus non ha documenti o nessun caso ha brani adatti. budget_eur: spesa
+    massima del teacher per le risposte complete (default: quella della
+    pipeline)."""
     from transformers import AutoTokenizer
 
     from lib.runners.rag_build import build_chunks
@@ -174,7 +177,7 @@ def add_case_context(ctx: RunContext, corpus_files: list[Path], output: Path, te
     if teacher is not None:
         ctx.report_progress(2, "risposte complete dei casi")
         rows, rewritten = complete_answers(teacher, rows, ctx.run_dir / COMPLETED_ANSWERS_FILE,
-                                           teacher_budget_eur(ctx.spec.teacher))
+                                           budget_eur if budget_eur is not None else teacher_budget_eur(ctx.spec.teacher))
         print(f"Risposte dei casi riscritte complete dal teacher: {rewritten} su {len(rows)} "
               f"(circa {teacher.usage.cost_eur(teacher.option):.2f} €)", flush=True)
     with open(output, "w", encoding="utf-8") as file:
@@ -578,8 +581,18 @@ def _chat_ids(tokenizer, messages: list[dict], add_generation_prompt: bool = Fal
 
 
 def _tokenize_all(tokenizer, conversations: list[list[dict]], tools: list[dict] | None = None) -> list[dict]:
-    examples = (tokenize_conversation(tokenizer, messages, MAX_LENGTH, tools) for messages in conversations)
+    """Gli strumenti vanno solo nelle conversazioni con l'istruzione degli
+    strumenti: gli esempi di ripasso nel formato del RAG (fase Tool use) si
+    addestrano come li vedono la valutazione e il server senza strumenti."""
+    examples = (tokenize_conversation(tokenizer, messages, MAX_LENGTH, tools if uses_tools(messages) else None)
+                for messages in conversations)
     return [example for example in examples if example is not None]
+
+
+def uses_tools(messages: list[dict]) -> bool:
+    from lib.runners.tool_prompt import TOOL_INSTRUCTION
+
+    return bool(messages) and messages[0]["role"] == "system" and messages[0]["content"].startswith(TOOL_INSTRUCTION)
 
 
 def sft_metrics(start_loss: float, final_loss: float) -> list[dict]:

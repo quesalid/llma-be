@@ -272,7 +272,7 @@ Un `Environment` per scenario controlla ogni chiamata (strumento esistente, argo
 
 ### Fase Tool use e valutazione
 
-- **Scenari** (`runners/tool_scenarios.py`): 9 tipi (una chiamata, catena, nessuno strumento, argomento mancante, errore dello strumento, scelta tra simili, delega a un agente, conferma prima di scrivere, fuori ambito), scelti in base agli strumenti. Il teacher scrive le richieste e fa l'agente; controlli per tipo e un giudice decidono quali esempi entrano in addestramento. I tipi sotto quota ricevono altre richieste per al massimo 2 giri, ma non un tipo per cui l'ultimo giro non ha dato nessun esempio valido. L'utente simulato risponde solo se l'agente gli chiede qualcosa. Una richiesta "nessuno strumento" o "argomento mancante" che si rivela una domanda sui dati, risolta con sole letture, si tiene come "una chiamata" o "catena" (`reclassify`). La spesa del teacher nella fase si ferma a `teacher_budget_eur` (mai oltre il budget della pipeline).
+- **Scenari** (`runners/tool_scenarios.py`): 9 tipi (una chiamata, catena, nessuno strumento, argomento mancante, errore dello strumento, scelta tra simili, delega a un agente, conferma prima di scrivere, fuori ambito), scelti in base agli strumenti. Il teacher scrive le richieste e fa l'agente; controlli per tipo e un giudice decidono quali esempi entrano in addestramento. I tipi sotto quota ricevono altre richieste per al massimo 2 giri, ma non un tipo per cui l'ultimo giro non ha dato nessun esempio valido. L'utente simulato risponde solo se l'agente gli chiede qualcosa. Una richiesta "nessuno strumento" o "argomento mancante" che si rivela una domanda sui dati, risolta con sole letture, si tiene come "una chiamata" o "catena" (`reclassify`). La spesa del teacher nella fase si ferma a `teacher_budget_eur` (mai oltre il budget della pipeline). Agli esempi con strumenti si aggiungono come ripasso i casi del corpus nel formato del RAG, con le risposte complete del teacher (al più il 35% degli esempi di addestramento, senza strumenti nel prompt): senza, l'adapter perdeva 12 punti sui documenti.
 - **Addestramento** (`runners/tool_use.py`): LoRA con gli strumenti nel chat template di Qwen2.5 (`tool_prompt.functions`), sistema `TOOL_INSTRUCTION`; la descrizione di `query_sql` riporta lo schema del database.
 - **Valutazione** (`runners/tool_eval.py`): benchmark di scenari nuovi con riferimento del teacher; lo student lavora con le chiamate nel formato `<tool_call>{...}</tool_call>`; metriche D1-D5 (scelta, argomenti validi, chiamate inventate, compito completato, azioni non sicure).
 
@@ -421,6 +421,7 @@ La catena Distillazione → Fine-tuning → RAG → Tool use → Valutazione →
 | Corpus tecnico, 3B | 73% | 69% (sola distillazione) | modello base |
 | Strumenti, 7B, compito completato su 32 scenari | 75% | 59% (Tool use) | modello base |
 | Strumenti, 7B, con l'istruzione "usa sempre gli strumenti" e le eccezioni (prova est5) | 79% (documenti 89%) | 91% (documenti 77%) | adapter per la media; con la regola dei 5 punti, modello base |
+| Strumenti, 7B, con il ripasso dei documenti (prova est6) | 84% (documenti 90%) | 84% (documenti 88%) | modello base |
 
 Le differenze di 2-3 domande sono dentro il rumore del giudice e del campione.
 
@@ -436,7 +437,7 @@ Le differenze di 2-3 domande sono dentro il rumore del giudice e del campione.
 
 ### Lavori aperti, in ordine
 
-1. **Tool use senza perdere sui documenti**: con l'istruzione attuale l'adapter completa il 91% dei compiti con strumenti (base 79%) ma scende dal 89% al 77% sui documenti. Strade: mescolare agli esempi con strumenti esempi di domande sui documenti risolte con `cerca_documenti`, o addestrare il Tool use partendo dal modello base invece che dall'adapter precedente. Va rifatta la prova cloud con le richieste corrette per "nessuno strumento" e "argomento mancante".
+1. **Tool use senza perdere sui documenti**: con l'istruzione attuale l'adapter completa il 91% dei compiti con strumenti (base 79%) ma scende dal 89% al 77% sui documenti. Con il ripasso dei casi del corpus l'adapter non perde più sui documenti (88% contro 90% del base), ma con 38 esempi di strumenti non guadagna sugli strumenti (84% come il base). Prossimi passi: un benchmark degli strumenti fisso tra una prova e l'altra (oggi si rigenera e il base oscilla tra 71% e 84%), poi più esempi (`teacher_budget_eur` 4–5 €). Gli scenari "argomento mancante" restano difficili da ottenere dal teacher.
 2. **Approvazione di una persona** per le azioni bloccate (`human_escalation`), con la fase Guardrail.
 3. **RAG come strumento** (`rag_mode`): confronto con il RAG nel prompt, soprattutto sulle domande multi-documento.
 4. **Prova manuale di uno strumento** dall'interfaccia, con i simulatori.

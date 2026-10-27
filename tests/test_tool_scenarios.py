@@ -155,6 +155,9 @@ def test_tool_use_runner_generates_checks_and_trains(tmp_path, monkeypatch):
         return SimpleNamespace(start_loss=2.0, final_loss=1.0, model={"kind": "lora_adapter", "path": "a"})
 
     monkeypatch.setattr(sft_finetune, "train_sft", fake_train)
+    case = [{"role": "system", "content": "Brani: [1] Il reparto IT è al piano 2."},
+            {"role": "user", "content": "Dov'è l'IT?"}, {"role": "assistant", "content": "Al piano 2."}]
+    monkeypatch.setattr(tool_use, "rehearsal_cases", lambda ctx, teacher, budget: [case] * 100)
     outputs = {}
     ctx = SimpleNamespace(
         spec=SimpleNamespace(tools=[{**CALC, "version": 3}], teacher={"option": "x"}, task_profile={"purpose": "Conti"},
@@ -177,7 +180,11 @@ def test_tool_use_runner_generates_checks_and_trains(tmp_path, monkeypatch):
     planned = ts.plan_counts([CALC], 30, int(hashlib.sha256(b"p").hexdigest()[:8], 16))["nessuno_strumento"]
     assert sum(s["tipo"] == "nessuno_strumento" for s in scenarios) == planned + math.ceil(planned * tool_use.TOP_UP_FACTOR)
     assert trained["tools"] == functions([CALC])
-    assert len(trained["dataset"].train) + len(trained["dataset"].eval) == len(accepted)
+    # Ripasso dei casi del corpus nel formato del RAG, al più REHEARSAL_SHARE degli esempi di addestramento.
+    rehearsal = [m for m in trained["dataset"].train if m == case]
+    assert len(rehearsal) == int(len(accepted) * tool_use.REHEARSAL_SHARE / (1 - tool_use.REHEARSAL_SHARE))
+    assert len(trained["dataset"].train) - len(rehearsal) + len(trained["dataset"].eval) == len(accepted)
+    assert outputs["report"]["rehearsal"] == len(rehearsal)
     assert trained["dataset"].train[0][0]["content"] == TOOL_INSTRUCTION
     assert outputs["model"]["toolVersions"] == {"calcolo": 3}
     assert outputs["report"]["rejected"] == len(examples) - len(accepted) and outputs["report"]["review"] == 0
@@ -202,6 +209,14 @@ def test_training_labels_cover_tool_calls_and_answers_but_not_tool_results():
 
     assert '"name": "calcolo"' in learned and "Fa 5." in learned
     assert "risultato" not in learned and "Quanto fa" not in learned and "<tools>" not in learned
+
+    # Il ripasso nel formato del RAG si addestra senza strumenti nel prompt, come lo vede la valutazione.
+    from lib.runners.sft_finetune import _tokenize_all
+
+    rag = [{"role": "system", "content": "Brani: [1] Il reparto IT è al piano 2."},
+           {"role": "user", "content": "Dov'è l'IT?"}, {"role": "assistant", "content": "Al piano 2."}]
+    with_tools, plain = _tokenize_all(tokenizer, [messages, rag], functions([CALC]))
+    assert "<tools>" in tokenizer.decode(with_tools["input_ids"]) and "<tools>" not in tokenizer.decode(plain["input_ids"])
 
 
 def test_the_teacher_spend_of_the_phase_is_capped():

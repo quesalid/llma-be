@@ -16,7 +16,10 @@
     4. Addestramento: LoRA sull'adapter delle fasi precedenti, con gli
        strumenti nel chat template (lib.runners.tool_prompt.functions);
        iperparametri dal piano con arresto anticipato. Verifica su scenari
-       tenuti da parte.
+       tenuti da parte. Agli esempi con strumenti si aggiungono, come
+       ripasso, i casi del corpus nel formato del RAG (senza strumenti, al
+       più REHEARSAL_SHARE del totale): addestrato solo sugli strumenti,
+       l'adapter perdeva 12 punti sulle risposte dai documenti.
 
     Il lavoro si salva man mano (scenari.jsonl, esempi.jsonl, database di
     prova): alla ripresa il teacher non si ripaga. Budget: il teacher si
@@ -28,6 +31,7 @@
 import hashlib
 import json
 import math
+import random
 from pathlib import Path
 
 from lib.backends.errors import RunRejected
@@ -58,6 +62,8 @@ SCENARIOS_FILE = "scenari.jsonl"
 EXAMPLES_FILE = "esempi.jsonl"
 REVIEW_FILE = "da_rivedere.jsonl"
 GENERATION_END = 70
+REHEARSAL_FILE = "ripasso-documenti.jsonl"
+REHEARSAL_SHARE = 0.35
 TOP_UP_ROUNDS = 2
 TOP_UP_FACTOR = 1.5
 HINT_ROWS = 3
@@ -84,6 +90,9 @@ def run(ctx: RunContext) -> None:
     tools = with_schemas(tools, databases)
     search, titles = _search(spec.input_index)
     hints = data_hints(databases, titles)
+    # Prima degli scenari: costa poco al teacher e non deve restare senza budget.
+    ctx.report_progress(4, "casi del corpus da ripassare")
+    rehearsal = rehearsal_cases(ctx, teacher, budget)
 
     per_tool = int(config.get("test_prompts_per_tool", DEFAULT_PER_TOOL))
     seed = int(hashlib.sha256(spec.pipeline_id.encode()).hexdigest()[:8], 16)
@@ -100,12 +109,14 @@ def run(ctx: RunContext) -> None:
                                                budget)
         have = {t: sum(r["type"] == t for r in accepted) for t in targets}
         missing = {t: targets[t] - have[t] for t in targets if have[t] < targets[t]}
+        if _exhausted(teacher, budget):
+            break
         # Al primo giro ogni tipo ha la sua occasione; dopo, solo chi è cresciuto.
         unproductive = {t for t in missing if round_number > 0 and have[t] == before[t]}
         missing = {t: n for t, n in missing.items() if t not in unproductive}
         if unproductive:
             print(f"Nessun esempio valido in più per {sorted(unproductive)}: niente altri giri per questi tipi", flush=True)
-        if not missing or round_number == TOP_UP_ROUNDS or _exhausted(teacher, budget):
+        if not missing or round_number == TOP_UP_ROUNDS:
             break
         made = {t: sum(s["tipo"] == t for s in scenarios) for t in targets}
         requests = {t: made[t] + math.ceil(n * TOP_UP_FACTOR) for t, n in missing.items()}
@@ -119,7 +130,11 @@ def run(ctx: RunContext) -> None:
                           f"Solo {len(accepted)} esempi validi di uso degli strumenti: ne servono almeno {MIN_EXAMPLES}.")
 
     train, held_out = _split(accepted)
-    dataset = SftDataset(train=[r["messages"] for r in train], eval=[r["messages"] for r in held_out] or [train[0]["messages"]])
+    rehearsal = capped_rehearsal(rehearsal, len(accepted))
+    print(f"Ripasso: {len(rehearsal)} casi del corpus nel formato del RAG, insieme a {len(train)} esempi con strumenti",
+          flush=True)
+    dataset = SftDataset(train=[r["messages"] for r in train] + rehearsal,
+                         eval=[r["messages"] for r in held_out] or [train[0]["messages"]])
     result = train_sft(ctx, dataset, {**config, "hyperparameters": config.get("hyperparameters", "auto")},
                        progress_start=GENERATION_END, progress_end=99, tools=functions(tools))
     by_type: dict[str, int] = {}
@@ -138,8 +153,33 @@ def run(ctx: RunContext) -> None:
                "toolFunctions": functions(tools)},
         cost=cost,
         report={"examples": len(accepted), "review": len(review), "rejected": len(rejected), "byType": by_type,
-                "tools": [t["name"] for t in tools]},
+                "rehearsal": len(rehearsal), "tools": [t["name"] for t in tools]},
     )
+
+
+def rehearsal_cases(ctx: RunContext, teacher, budget: float | None) -> list[list[dict]]:
+    """I casi del corpus nel formato del RAG, con le risposte complete del
+    teacher, come nel Fine-tuning (lib.runners.sft_finetune.add_case_context)."""
+    from lib.corpus_storage import get_corpus_storage
+    from lib.runners.sft_data import load_conversations, training_files
+    from lib.runners.sft_finetune import add_case_context
+
+    corpus_files = training_files(get_corpus_storage().local_files(ctx.spec.pipeline_id))
+    if not corpus_files:
+        return []
+    path = add_case_context(ctx, corpus_files, ctx.run_dir / REHEARSAL_FILE, teacher, budget)
+    return load_conversations([path])[0] if path is not None else []
+
+
+def capped_rehearsal(cases: list[list[dict]], tool_examples: int) -> list[list[dict]]:
+    """Al più REHEARSAL_SHARE degli esempi di addestramento: il ripasso non
+    deve prevalere sugli strumenti, che sono lo scopo della fase."""
+    limit = int(tool_examples * REHEARSAL_SHARE / (1 - REHEARSAL_SHARE))
+    if len(cases) <= limit:
+        return cases
+    cases = list(cases)
+    random.Random(17).shuffle(cases)
+    return cases[:limit]
 
 
 def prepare_databases(teacher, tools: list[dict], folder: Path, context: str) -> dict[str, SqlDatabase]:
